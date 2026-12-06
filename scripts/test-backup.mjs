@@ -366,6 +366,10 @@ test("Tiptap HTML converts to clean Markdown", () => {
   assert.equal(md.htmlToMarkdown("Plain words\nwith a break\n\nNew para"), "Plain words\\\nwith a break\n\nNew para");
   assert.equal(md.htmlToMarkdown(""), "");
   assert.equal(md.htmlToMarkdown("<p>caf&eacute; &#233; &#x1F64F;</p>"), "caf&eacute; é 🙏");
+  assert.equal(
+    md.htmlToMarkdown('<p>Read <a href="#bol-verse:Rom.8.28-30">Romans 8:28–30 (BSB)</a> and <a href="https://breadoflife.dev">site</a>.</p>'),
+    "Read **Romans 8:28–30 (BSB)** and [site](https://breadoflife.dev).",
+  );
 });
 
 test("Markdown export: one file per journal entry with front matter, Prayers.md, Notes.md, zipped", async () => {
