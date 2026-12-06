@@ -10,7 +10,7 @@ import {
 } from "./index";
 import { logChapterRead, logPlanReadings } from "./readingLog";
 import { refLabel, toBbcccvvv, toOsis } from "@/lib/osis";
-import { localDayKey } from "@/lib/day";
+import { isPrayerDueToday, type PrayerCadence } from "@/lib/prayerCadence";
 
 /* ---------------------------------- highlights --------------------------------- */
 
@@ -80,11 +80,16 @@ export async function toggleRemind(id: string, remind: boolean) {
   await db.prayers.update(id, { remind });
 }
 
-/** Active + reminder-on prayers that haven't been prayed for today. */
-export function isDueToday(p: { status: string; remind?: boolean; lastPrayedAt: number | null }): boolean {
-  if (p.status !== "active" || !p.remind) return false;
-  if (!p.lastPrayedAt) return true;
-  return localDayKey(p.lastPrayedAt) !== localDayKey();
+/** Active + reminder-on prayers whose cadence falls on today and haven't been prayed for today. */
+export function isDueToday(p: {
+  status: string;
+  remind?: boolean;
+  cadence?: PrayerCadence;
+  dayOfWeek?: number;
+  dayOfMonth?: number;
+  lastPrayedAt: number | null;
+}): boolean {
+  return isPrayerDueToday(p);
 }
 
 /**

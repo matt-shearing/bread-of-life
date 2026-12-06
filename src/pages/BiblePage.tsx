@@ -21,6 +21,7 @@ import { Reader } from "@/components/bible/Reader";
 import { StudyRail } from "@/components/bible/StudyRail";
 import { StudyRailCoach } from "@/components/bible/StudyRailCoach";
 import { ReturnChip } from "@/components/bible/ReturnChip";
+import { AudioPinsStrip } from "@/components/audio/AudioPinsStrip";
 import { useRailLayout } from "@/lib/layout";
 import { useUI } from "@/store/ui";
 import { isDesktopMouse } from "@/lib/device";
@@ -152,6 +153,7 @@ export function BiblePage() {
 
       {!sanctuary && <ReturnChip />}
       {!sanctuary && <ReaderHint />}
+      {!sanctuary && <AudioPinsStrip className="mx-3 mt-2 md:mx-4" />}
 
       {/* The rail is positioned inside this box; the reader leaves it `reserve` px. */}
       <div className="relative min-h-0 flex-1">
