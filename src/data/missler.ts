@@ -20,7 +20,7 @@
  * Dexie caching would only risk showing stale text after the builder rebuilds.
  */
 import { getSetting, setSetting } from "@/db/repos";
-import { toOsis } from "@/lib/osis";
+import { bookByHo, toOsis } from "@/lib/osis";
 import type { CommentaryBlock, CommentaryChapter } from "./commentary";
 
 import { isAndroid, isTauri } from "@/lib/platform";
@@ -280,6 +280,27 @@ async function remoteSize(httpFetch: HttpFetch, url: string): Promise<number | n
 }
 
 /**
+ * Validate a relative path from a remote library index before queuing or writing it
+ * under `appDataDir()/missler-library/`. Rejects absolute paths, backslashes, NUL
+ * bytes, drive prefixes, empty segments, `.` and `..`.
+ */
+export function validateLibraryRelPath(rel: unknown): string[] {
+  if (typeof rel !== "string" || !rel || rel.startsWith("/") || rel.includes("\\") || rel.includes("\0")) {
+    throw new Error(`Invalid library path: ${JSON.stringify(rel)}`);
+  }
+  const segs = rel.split("/");
+  if (!segs.length || /^[a-zA-Z]:/.test(segs[0])) {
+    throw new Error(`Invalid library path: ${JSON.stringify(rel)}`);
+  }
+  for (const seg of segs) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Invalid library path: ${JSON.stringify(rel)}`);
+    }
+  }
+  return segs;
+}
+
+/**
  * Download the whole library from `baseUrl` into `appDataDir()/missler-library/`.
  * `onProgress(done, total, currentFile)` fires before each file. Resumable: a
  * file already on disk whose size matches the server's is skipped. Clears the
@@ -315,24 +336,34 @@ export async function importLibrary(
       { cause: e },
     );
   }
-  if (!index || typeof index.books !== "object") {
+  if (!index || typeof index.books !== "object" || index.books === null || Array.isArray(index.books)) {
     throw new Error("That URL served a file, but it isn't a valid missler-library.json.");
   }
 
   // 2) Build the work list: index + audio-index + per-book commentary + audio.
   const work: string[] = ["missler-library.json", "audio-index.json"];
-  for (const ho of Object.keys(index.books)) work.push(`commentary/${ho}.json`);
+  for (const ho of Object.keys(index.books)) {
+    if (!bookByHo(ho)) throw new Error(`Invalid book id in missler-library.json: ${ho}`);
+    work.push(`commentary/${ho}.json`);
+  }
   if (opts?.audio !== false) {
+    let audio: AudioIndex | null = null;
     try {
       const res = await httpFetch(`${base}/audio-index.json`);
-      if (res.ok) {
-        const audio = JSON.parse(await res.text()) as AudioIndex;
-        const paths = new Set<string>();
-        for (const sessions of Object.values(audio)) for (const s of sessions) paths.add(s.path);
-        for (const p of paths) work.push(p);
-      }
+      if (res.ok) audio = JSON.parse(await res.text()) as AudioIndex;
     } catch {
       /* no audio index → commentary-only import */
+    }
+    if (audio && typeof audio === "object" && !Array.isArray(audio)) {
+      const paths = new Set<string>();
+      for (const sessions of Object.values(audio)) {
+        if (!Array.isArray(sessions)) continue;
+        for (const s of sessions) {
+          validateLibraryRelPath(s?.path);
+          paths.add(s.path);
+        }
+      }
+      for (const p of paths) work.push(p);
     }
   }
 
@@ -342,8 +373,8 @@ export async function importLibrary(
   let done = 0;
   let bytes = 0;
   for (const rel of work) {
+    const segs = validateLibraryRelPath(rel);
     onProgress(done, total, rel);
-    const segs = rel.split("/");
     const dest = await join(root, ...segs);
     const url = `${base}/${segs.map(encodeURIComponent).join("/")}`;
 

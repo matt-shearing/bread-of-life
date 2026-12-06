@@ -30,7 +30,7 @@
 import { liveQuery, type Subscription } from "dexie";
 import { db } from "@/db";
 import { setSetting } from "@/db/repos";
-import { onSyncRound } from "@/db/sync";
+import { onAccountChange, onSyncRound } from "@/db/sync";
 import { useUI, type UIState } from "./ui";
 
 /** UI-store key → `settings` row key. The `ui.` prefix namespaces the table. */
@@ -102,9 +102,11 @@ async function seedMissing(): Promise<void> {
 }
 
 let started = false;
+let seeded = false;
 let watcher: Subscription | null = null;
 let unsubscribeStore: (() => void) | null = null;
 let stopRoundListener: (() => void) | null = null;
+let stopAccountListener: (() => void) | null = null;
 
 /**
  * Wire the store ⇄ settings mirror. Safe to call once at startup; idempotent.
@@ -114,6 +116,7 @@ let stopRoundListener: (() => void) | null = null;
 export function startPrefSync(): void {
   if (started) return;
   started = true;
+  seeded = false;
 
   watcher = liveQuery(() =>
     db.settings.where("key").startsWith("ui.").toArray(),
@@ -132,12 +135,15 @@ export function startPrefSync(): void {
     }
   });
 
-  const offRound = onSyncRound(({ caughtUp }) => {
-    if (!caughtUp) return;
-    offRound(); // the first round that pulled everything the account holds
+  stopRoundListener = onSyncRound(({ caughtUp }) => {
+    if (!caughtUp || seeded) return;
+    seeded = true; // once per account, after the first round that pulled everything the account holds
     void seedMissing().catch((e) => console.error("pref sync: seed failed", e));
   });
-  stopRoundListener = offRound;
+
+  stopAccountListener = onAccountChange(() => {
+    seeded = false;
+  });
 }
 
 /** Tear the mirror down (tests / hot reload). */
@@ -148,5 +154,8 @@ export function stopPrefSync(): void {
   unsubscribeStore = null;
   stopRoundListener?.();
   stopRoundListener = null;
+  stopAccountListener?.();
+  stopAccountListener = null;
   started = false;
+  seeded = false;
 }

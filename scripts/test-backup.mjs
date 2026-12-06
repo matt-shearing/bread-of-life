@@ -219,6 +219,28 @@ test("device-only settings are never backed up or imported onto another device",
   assert.equal(await B.db.settings.get("anything.else"), undefined);
 });
 
+test("e2e.check is never exported in a JSON backup or restored from an older backup", async () => {
+  const A = await fresh("A");
+  await seed(A);
+  const on = await A.sync.enableE2E();
+  assert.ok(on.ok);
+  assert.ok(await A.db.settings.get("e2e.check"), "device A has e2e.check locally");
+
+  const file = await A.backup.createBackup("9.9.9");
+  assert.ok(!file.tables.settings.some((s) => s.key === "e2e.check"), "e2e.check is excluded from createBackup()");
+
+  // Simulate an older backup JSON that carried e2e.check from another account/device.
+  file.tables.settings.push({ key: "e2e.check", value: "stale-ciphertext", updatedAt: Date.now() + 1e6 });
+  const B = await fresh("B");
+  const parsed = B.backup.parseBackup(JSON.stringify(file));
+  const plan = await B.backup.previewRestore(parsed);
+  assert.equal(plan.skippedDeviceSettings, 1, "e2e.check is skipped during preview");
+  await B.backup.applyRestore(parsed);
+  assert.equal(await B.db.settings.get("e2e.check"), undefined, "e2e.check is not written on restore");
+  assert.equal(await B.db.outbox.get("settings:e2e.check"), undefined, "e2e.check is not queued on restore");
+  assert.equal((await B.sync.getE2EStatus()).accountEncrypted, false, "unencrypted device is not poisoned");
+});
+
 for (const flavor of ["v0.4.0", "current"]) {
   test(`[${flavor} server] an old backup restored on a signed-in device doesn't beat newer edits on the account`, async () => {
     const srv = await startServer(flavor);

@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseReference, formatReference, findBook } from "../src/lib/reference.ts";
+import { parseOsis } from "../src/lib/osis.ts";
 
 // [typed, expected label] — the label pins book, chapter, verse and range at once.
 const GOOD = [
@@ -42,9 +43,18 @@ const GOOD = [
   ["III John 2", "3 John 1:2"], // one-chapter book: the number is a verse
   ["3 jn 4", "3 John 1:4"],
   ["Jude 5", "Jude 1:5"],
+  ["Jude v 5", "Jude 1:5"],
+  ["Jude v. 5", "Jude 1:5"],
+  ["Jude verse 5", "Jude 1:5"],
+  ["Jude v 1", "Jude 1:1"],
+  ["Jude vv 3-5", "Jude 1:3-5"],
   ["jude 3-5", "Jude 1:3-5"],
   ["Philemon 6", "Philemon 1:6"],
+  ["Philemon v 6", "Philemon 1:6"],
   ["Obadiah 1:15", "Obadiah 1:15"],
+  ["Rev 5", "Revelation 5"],
+  ["Lev 5", "Leviticus 5"],
+  ["John 3:16-3:18", "John 3:16-3:18"],
   ["Ps 23", "Psalm 23"],
   ["Psalm 23:1", "Psalm 23:1"],
   ["psalms 119:105", "Psalm 119:105"],
@@ -80,7 +90,11 @@ const GOOD = [
   ["Romans", "Romans"], // book only
 ];
 
-const BAD = ["love", "", "   ", "grace and peace", "John 30", "Ps 151", "Jude 2:1", "hello 3:16", "3:16", "John 3:0", "Gen 3-1", "jo 3:16", "ph 1"];
+const BAD = [
+  "love", "", "   ", "grace and peace", "John 30", "Ps 151", "Jude 2:1", "hello 3:16", "3:16",
+  "John 3:0", "Gen 3-1", "jo 3:16", "ph 1",
+  "John 3:16-4:0", "John 3:16-3:10", "Jude 3-0", "Jude 0-5", "Jude v 0", "Jude vv 5-3", "John v 5",
+];
 
 for (const [typed, label] of GOOD) {
   test(`parses ${JSON.stringify(typed)} → ${label}`, () => {
@@ -114,4 +128,29 @@ test("findBook covers every book by full name and OSIS id", async () => {
 
 test(`at least 40 reference forms covered (${GOOD.length})`, () => {
   assert.ok(GOOD.length >= 40);
+});
+
+test("parseOsis accepts valid chapter and verse strings and rejects malformed ones", () => {
+  assert.deepEqual(parseOsis("John.3"), { ho: "JHN", chapter: 3 });
+  assert.deepEqual(parseOsis("John.3.16"), { ho: "JHN", chapter: 3, verse: 16 });
+  assert.deepEqual(parseOsis("1Cor.13.4"), { ho: "1CO", chapter: 13, verse: 4 });
+  assert.deepEqual(parseOsis("Jude.1.5"), { ho: "JUD", chapter: 1, verse: 5 });
+
+  for (const bad of [
+    "John.3.abc",
+    "John.3.16-18",
+    "John.0",
+    "John.3.0",
+    "John.-1",
+    "John.3.-2",
+    "John.3.16.1",
+    "John.3.",
+    "John.",
+    "John.3.1e2",
+    "John.1.5 ",
+    "NotABook.1.1",
+    "John",
+  ]) {
+    assert.equal(parseOsis(bad), null, `expected parseOsis(${JSON.stringify(bad)}) to be null`);
+  }
 });

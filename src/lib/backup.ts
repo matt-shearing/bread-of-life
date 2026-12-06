@@ -18,7 +18,14 @@
  */
 import { db, type PlanProgress } from "@/db";
 import { getState, syncNow } from "@/db/sync";
-import { ALWAYS_ENCRYPTED_TABLES, KEY_PATH as SYNCED_KEY_PATH, SYNCED_TABLES as ALL_SYNCED_TABLES, syncsRow, type SyncedTable } from "@/db/syncSchema";
+import {
+  ALWAYS_ENCRYPTED_TABLES,
+  E2E_CHECK_KEY,
+  KEY_PATH as SYNCED_KEY_PATH,
+  SYNCED_TABLES as ALL_SYNCED_TABLES,
+  syncsRow,
+  type SyncedTable,
+} from "@/db/syncSchema";
 
 /**
  * The tables a backup holds: everything that syncs except the user's API keys, which
@@ -60,12 +67,15 @@ export function backupFileName(now: number = Date.now()): string {
 }
 
 /**
- * Rows that describe THIS device rather than its owner stay out of a backup and are
- * ignored in one. That is every `settings` row sync doesn't carry (the allow-list in
- * src/db/syncSchema.ts): a Missler library path, say, is a folder on one particular
- * disk, and pointing another device at it would switch the feature on and break it.
+ * Rows that describe THIS device or an account's E2E key-check marker stay out of a
+ * backup and are ignored in one. That is every `settings` row sync doesn't carry (the
+ * allow-list in src/db/syncSchema.ts), plus `e2e.check` (restoring another account's or
+ * device's encryption check into an unencrypted device would poison its E2E state).
  */
-const isDeviceLocal = (t: SyncedTable, row: Row) => !syncsRow(t, String(row[SYNCED_KEY_PATH[t]]));
+const isDeviceLocal = (t: SyncedTable, row: Row) => {
+  const key = String(row[SYNCED_KEY_PATH[t]]);
+  return !syncsRow(t, key) || (t === "settings" && key === E2E_CHECK_KEY);
+};
 
 /** Read every user table in one transaction, so the snapshot is consistent. */
 export async function createBackup(appVersion: string, now: number = Date.now()): Promise<BackupFile> {

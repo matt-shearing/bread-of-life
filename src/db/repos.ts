@@ -94,10 +94,12 @@ export function isDueToday(p: { status: string; remind?: boolean; lastPrayedAt: 
 export async function prayedFor(
   id: string,
 ): Promise<{ prayedCount: number; lastPrayedAt: number | null } | null> {
-  const p = await db.prayers.get(id);
-  if (!p) return null;
-  await db.prayers.update(id, { prayedCount: p.prayedCount + 1, lastPrayedAt: Date.now() });
-  return { prayedCount: p.prayedCount, lastPrayedAt: p.lastPrayedAt };
+  return db.transaction("rw", db.prayers, async () => {
+    const p = await db.prayers.get(id);
+    if (!p) return null;
+    await db.prayers.update(id, { prayedCount: p.prayedCount + 1, lastPrayedAt: Date.now() });
+    return { prayedCount: p.prayedCount, lastPrayedAt: p.lastPrayedAt };
+  });
 }
 
 export async function markAnswered(id: string, answerNote: string) {
@@ -117,14 +119,16 @@ export async function archivePrayer(id: string) {
 }
 
 export async function deletePrayer(id: string) {
-  await db.prayers.delete(id);
-  // drop dangling back-references from any journal entries that pointed here
-  const linked = await db.journal.where("linkedPrayerIds").equals(id).toArray();
-  for (const j of linked) {
-    await updateJournalEntry(j.id, {
-      linkedPrayerIds: (j.linkedPrayerIds ?? []).filter((p) => p !== id),
-    });
-  }
+  await db.transaction("rw", [db.prayers, db.journal], async () => {
+    await db.prayers.delete(id);
+    // drop dangling back-references from any journal entries that pointed here
+    const linked = await db.journal.where("linkedPrayerIds").equals(id).toArray();
+    for (const j of linked) {
+      await updateJournalEntry(j.id, {
+        linkedPrayerIds: (j.linkedPrayerIds ?? []).filter((p) => p !== id),
+      });
+    }
+  });
 }
 
 export async function updatePrayer(id: string, patch: Partial<Prayer>) {
@@ -136,18 +140,20 @@ export async function updatePrayer(id: string, patch: Partial<Prayer>) {
  * entries that still exist. Pass the prayer exactly as read before the delete.
  */
 export async function restorePrayer(snapshot: Prayer) {
-  const journalIds: string[] = [];
-  for (const jid of snapshot.linkedJournalIds ?? []) {
-    const j = await db.journal.get(jid);
-    if (!j) continue;
-    journalIds.push(jid);
-    const ids = new Set(j.linkedPrayerIds ?? []);
-    if (!ids.has(snapshot.id)) {
-      ids.add(snapshot.id);
-      await db.journal.update(jid, { linkedPrayerIds: [...ids] });
+  await db.transaction("rw", [db.prayers, db.journal], async () => {
+    const journalIds: string[] = [];
+    for (const jid of snapshot.linkedJournalIds ?? []) {
+      const j = await db.journal.get(jid);
+      if (!j) continue;
+      journalIds.push(jid);
+      const ids = new Set(j.linkedPrayerIds ?? []);
+      if (!ids.has(snapshot.id)) {
+        ids.add(snapshot.id);
+        await db.journal.update(jid, { linkedPrayerIds: [...ids] });
+      }
     }
-  }
-  await db.prayers.put({ ...snapshot, linkedJournalIds: journalIds });
+    await db.prayers.put({ ...snapshot, linkedJournalIds: journalIds });
+  });
 }
 
 /* ---------------------------- custom prayer categories ------------------------- */
@@ -168,20 +174,24 @@ const builtins = new Set<string>(BUILTIN_PRAYER_CATEGORIES);
 export async function addCustomPrayerCategory(name: string): Promise<string[]> {
   const trimmed = name.trim();
   if (!trimmed) return getCustomPrayerCategories();
-  const existing = await getCustomPrayerCategories();
-  const lower = trimmed.toLowerCase();
-  if (builtins.has(lower) || existing.some((c) => c.toLowerCase() === lower)) return existing;
-  const next = [...existing, trimmed];
-  await setSetting(CUSTOM_PRAYER_CATEGORIES_KEY, next);
-  return next;
+  return db.transaction("rw", db.settings, async () => {
+    const existing = await getCustomPrayerCategories();
+    const lower = trimmed.toLowerCase();
+    if (builtins.has(lower) || existing.some((c) => c.toLowerCase() === lower)) return existing;
+    const next = [...existing, trimmed];
+    await setSetting(CUSTOM_PRAYER_CATEGORIES_KEY, next);
+    return next;
+  });
 }
 
 /** Remove a custom category (does not touch prayers already tagged with it). Returns the new list. */
 export async function removeCustomPrayerCategory(name: string): Promise<string[]> {
-  const existing = await getCustomPrayerCategories();
-  const next = existing.filter((c) => c.toLowerCase() !== name.trim().toLowerCase());
-  await setSetting(CUSTOM_PRAYER_CATEGORIES_KEY, next);
-  return next;
+  return db.transaction("rw", db.settings, async () => {
+    const existing = await getCustomPrayerCategories();
+    const next = existing.filter((c) => c.toLowerCase() !== name.trim().toLowerCase());
+    await setSetting(CUSTOM_PRAYER_CATEGORIES_KEY, next);
+    return next;
+  });
 }
 
 /* ----------------------------------- journal ----------------------------------- */
@@ -213,14 +223,16 @@ export async function updateJournalEntry(id: string, patch: Partial<JournalEntry
 }
 
 export async function deleteJournalEntry(id: string) {
-  await db.journal.delete(id);
-  // drop dangling back-references from any prayers that pointed here
-  const linked = await db.prayers.where("linkedJournalIds").equals(id).toArray();
-  for (const p of linked) {
-    await db.prayers.update(p.id, {
-      linkedJournalIds: (p.linkedJournalIds ?? []).filter((j) => j !== id),
-    });
-  }
+  await db.transaction("rw", [db.journal, db.prayers], async () => {
+    await db.journal.delete(id);
+    // drop dangling back-references from any prayers that pointed here
+    const linked = await db.prayers.where("linkedJournalIds").equals(id).toArray();
+    for (const p of linked) {
+      await db.prayers.update(p.id, {
+        linkedJournalIds: (p.linkedJournalIds ?? []).filter((j) => j !== id),
+      });
+    }
+  });
 }
 
 /**
@@ -228,48 +240,54 @@ export async function deleteJournalEntry(id: string) {
  * still exist. Pass the entry exactly as read before the delete.
  */
 export async function restoreJournalEntry(snapshot: JournalEntry) {
-  const prayerIds: string[] = [];
-  for (const pid of snapshot.linkedPrayerIds ?? []) {
-    const p = await db.prayers.get(pid);
-    if (!p) continue;
-    prayerIds.push(pid);
-    const ids = new Set(p.linkedJournalIds ?? []);
-    if (!ids.has(snapshot.id)) {
-      ids.add(snapshot.id);
-      await db.prayers.update(pid, { linkedJournalIds: [...ids] });
+  await db.transaction("rw", [db.journal, db.prayers], async () => {
+    const prayerIds: string[] = [];
+    for (const pid of snapshot.linkedPrayerIds ?? []) {
+      const p = await db.prayers.get(pid);
+      if (!p) continue;
+      prayerIds.push(pid);
+      const ids = new Set(p.linkedJournalIds ?? []);
+      if (!ids.has(snapshot.id)) {
+        ids.add(snapshot.id);
+        await db.prayers.update(pid, { linkedJournalIds: [...ids] });
+      }
     }
-  }
-  await db.journal.put({ ...snapshot, linkedPrayerIds: prayerIds });
+    await db.journal.put({ ...snapshot, linkedPrayerIds: prayerIds });
+  });
 }
 
 /* --------------------------- journal ↔ prayer links ---------------------------- */
 
 /** Cross-reference a journal entry and a prayer, keeping both sides in sync. */
 export async function linkJournalPrayer(journalId: string, prayerId: string) {
-  const j = await db.journal.get(journalId);
-  const p = await db.prayers.get(prayerId);
-  if (!j || !p) return;
-  const jIds = new Set(j.linkedPrayerIds ?? []);
-  const pIds = new Set(p.linkedJournalIds ?? []);
-  jIds.add(prayerId);
-  pIds.add(journalId);
-  await updateJournalEntry(journalId, { linkedPrayerIds: [...jIds] });
-  await db.prayers.update(prayerId, { linkedJournalIds: [...pIds] });
+  await db.transaction("rw", [db.journal, db.prayers], async () => {
+    const j = await db.journal.get(journalId);
+    const p = await db.prayers.get(prayerId);
+    if (!j || !p) return;
+    const jIds = new Set(j.linkedPrayerIds ?? []);
+    const pIds = new Set(p.linkedJournalIds ?? []);
+    jIds.add(prayerId);
+    pIds.add(journalId);
+    await updateJournalEntry(journalId, { linkedPrayerIds: [...jIds] });
+    await db.prayers.update(prayerId, { linkedJournalIds: [...pIds] });
+  });
 }
 
 export async function unlinkJournalPrayer(journalId: string, prayerId: string) {
-  const j = await db.journal.get(journalId);
-  const p = await db.prayers.get(prayerId);
-  if (j) {
-    await updateJournalEntry(journalId, {
-      linkedPrayerIds: (j.linkedPrayerIds ?? []).filter((id) => id !== prayerId),
-    });
-  }
-  if (p) {
-    await db.prayers.update(prayerId, {
-      linkedJournalIds: (p.linkedJournalIds ?? []).filter((id) => id !== journalId),
-    });
-  }
+  await db.transaction("rw", [db.journal, db.prayers], async () => {
+    const j = await db.journal.get(journalId);
+    const p = await db.prayers.get(prayerId);
+    if (j) {
+      await updateJournalEntry(journalId, {
+        linkedPrayerIds: (j.linkedPrayerIds ?? []).filter((id) => id !== prayerId),
+      });
+    }
+    if (p) {
+      await db.prayers.update(prayerId, {
+        linkedJournalIds: (p.linkedJournalIds ?? []).filter((id) => id !== journalId),
+      });
+    }
+  });
 }
 
 /* ---------------------------------- progress ----------------------------------- */
@@ -314,10 +332,11 @@ function stampCompletion(
   prevDays: number[],
   day: number,
   doneNow: boolean,
+  at: number = Date.now(),
 ): Record<number, number> {
   const next = { ...(prev ?? {}) };
   if (!doneNow) delete next[day];
-  else if (!prevDays.includes(day)) next[day] = Date.now();
+  else if (!prevDays.includes(day)) next[day] = at;
   return next;
 }
 
@@ -327,6 +346,7 @@ function stampDay(prev: Record<number, number> | undefined, day: number): Record
 }
 
 export async function setDayDone(planId: string, day: number, done: boolean, read: ReadOptions = {}) {
+  const completedAt = read.at ?? Date.now();
   // Transactional for the same reason as setChapterDone below: this races the
   // narration's own mark-read writes.
   await db.transaction("rw", db.plans, async () => {
@@ -337,7 +357,7 @@ export async function setDayDone(planId: string, day: number, done: boolean, rea
           planId,
           startedAt: Date.now(),
           completedDays: [day],
-          completedAt: { [day]: Date.now() },
+          completedAt: { [day]: completedAt },
           dayAt: stampDay(undefined, day),
         });
       return;
@@ -347,11 +367,11 @@ export async function setDayDone(planId: string, day: number, done: boolean, rea
     else set.delete(day);
     await db.plans.update(planId, {
       completedDays: [...set].sort((a, b) => a - b),
-      completedAt: stampCompletion(p.completedAt, p.completedDays, day, done),
+      completedAt: stampCompletion(p.completedAt, p.completedDays, day, done, completedAt),
       dayAt: stampDay(p.dayAt, day),
     });
   });
-  // Marking a day done says its chapters were read today.
+  // Marking a day done says its chapters were read today (or at `read.at`).
   if (done) await logPlanReadings(planId, day, undefined, read.source ?? "plan", read.at);
 }
 
@@ -369,6 +389,7 @@ export async function setChapterDone(
   totalChapters: number,
   read: ReadOptions = {},
 ) {
+  const completedAt = read.at ?? Date.now();
   // Read-modify-write INSIDE a transaction. Narration marks readings done as the
   // queue advances while the reader may be ticking one by hand at the same moment;
   // two overlapping non-transactional round trips both read the same row and the
@@ -397,7 +418,7 @@ export async function setChapterDone(
       startedAt: base.startedAt,
       completedDays: [...days].sort((a, b) => a - b),
       chapterProgress,
-      completedAt: stampCompletion(base.completedAt, base.completedDays, day, days.has(day)),
+      completedAt: stampCompletion(base.completedAt, base.completedDays, day, days.has(day), completedAt),
       dayAt: stampDay(base.dayAt, day),
     };
     if (existing) await db.plans.update(planId, next);
@@ -422,8 +443,10 @@ export async function addCustomPlan(
 }
 
 export async function deleteCustomPlan(id: string) {
-  await db.customPlans.delete(id);
-  await db.plans.delete(id); // its progress
+  await db.transaction("rw", [db.customPlans, db.plans], async () => {
+    await db.customPlans.delete(id);
+    await db.plans.delete(id); // its progress
+  });
 }
 
 /* ------------------------------- devotional ------------------------------- */
@@ -503,40 +526,42 @@ export function isMemorised(card: Pick<MemoryCard, "repetitions" | "intervalDays
  * Returns the updated card.
  */
 export async function gradeReview(id: string, grade: Grade): Promise<MemoryCard | undefined> {
-  const card = await db.memory.get(id);
-  if (!card) return undefined;
-  const q = QUALITY[grade];
-  const now = Date.now();
+  return db.transaction("rw", db.memory, async () => {
+    const card = await db.memory.get(id);
+    if (!card) return undefined;
+    const q = QUALITY[grade];
+    const now = Date.now();
 
-  // Ease factor update (identical for pass/fail in SM-2).
-  let ef = card.easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02));
-  if (ef < MIN_EASE) ef = MIN_EASE;
+    // Ease factor update (identical for pass/fail in SM-2).
+    let ef = card.easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02));
+    if (ef < MIN_EASE) ef = MIN_EASE;
 
-  let repetitions = card.repetitions;
-  let intervalDays = card.intervalDays;
-  let lapses = card.lapses;
+    let repetitions = card.repetitions;
+    let intervalDays = card.intervalDays;
+    let lapses = card.lapses;
 
-  if (q < 3) {
-    // Failed — relearn. Keep it due again today so it comes back this session.
-    // A lapse only counts if the card had actually been learned (a brand-new card
-    // that's never been recalled isn't "lapsing").
-    if (card.repetitions > 0) lapses += 1;
-    repetitions = 0;
-    intervalDays = 0;
-  } else {
-    repetitions += 1;
-    if (repetitions === 1) intervalDays = 1;
-    else if (repetitions === 2) intervalDays = 6;
-    else intervalDays = Math.round(card.intervalDays * ef);
-    // "Hard" earns a shorter step than "Good"/"Easy" without stalling progress.
-    if (grade === "hard" && repetitions > 2) intervalDays = Math.max(1, Math.round(intervalDays * 0.7));
-    if (grade === "easy") intervalDays = Math.round(intervalDays * 1.3);
-  }
+    if (q < 3) {
+      // Failed — relearn. Keep it due again today so it comes back this session.
+      // A lapse only counts if the card had actually been learned (a brand-new card
+      // that's never been recalled isn't "lapsing").
+      if (card.repetitions > 0) lapses += 1;
+      repetitions = 0;
+      intervalDays = 0;
+    } else {
+      repetitions += 1;
+      if (repetitions === 1) intervalDays = 1;
+      else if (repetitions === 2) intervalDays = 6;
+      else intervalDays = Math.round(card.intervalDays * ef);
+      // "Hard" earns a shorter step than "Good"/"Easy" without stalling progress.
+      if (grade === "hard" && repetitions > 2) intervalDays = Math.max(1, Math.round(intervalDays * 0.7));
+      if (grade === "easy") intervalDays = Math.round(intervalDays * 1.3);
+    }
 
-  const dueAt = intervalDays === 0 ? now : now + intervalDays * DAY_MS;
-  const patch = { easeFactor: ef, intervalDays, repetitions, lapses, dueAt, lastReviewedAt: now };
-  await db.memory.update(id, patch);
-  return { ...card, ...patch };
+    const dueAt = intervalDays === 0 ? now : now + intervalDays * DAY_MS;
+    const patch = { easeFactor: ef, intervalDays, repetitions, lapses, dueAt, lastReviewedAt: now };
+    await db.memory.update(id, patch);
+    return { ...card, ...patch };
+  });
 }
 
 /* ---------------------------------- settings ----------------------------------- */

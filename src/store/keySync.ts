@@ -24,7 +24,7 @@
  */
 import { liveQuery, type Subscription } from "dexie";
 import { db, type SyncedApiKey } from "@/db";
-import { canWriteSecrets, onSyncRound, syncNow } from "@/db/sync";
+import { canWriteSecrets, onAccountChange, onSyncRound, syncNow } from "@/db/sync";
 import { useUI, type BibleKeys } from "./ui";
 
 export type KeyId = keyof BibleKeys;
@@ -156,7 +156,8 @@ export async function setKeySyncEnabled(on: boolean): Promise<void> {
     useUI.setState({ keySyncAgreed: {} });
     return;
   }
-  await syncNow();
+  const outcome = await syncNow();
+  if (outcome !== "ok") return;
   await reconcileKeys();
   await syncNow();
 }
@@ -214,6 +215,13 @@ export function startKeySync(): void {
           void serial(() => onLocalChange(id, value)).catch(() => {});
         }
       }
+    }),
+  );
+  stops.push(
+    onAccountChange(() => {
+      caughtUp = false;
+      pendingLocal.clear();
+      useUI.setState({ keySync: false, keySyncAgreed: {} });
     }),
   );
   stops.push(
