@@ -208,3 +208,38 @@ test("upgrading from a v0.4.0 database: old tokens and passwords work, bad rows 
   await post(srv, "/auth/logout-all", {}, token);
   assert.equal((await post(srv, "/pull", { since: 0 }, token)).status, 401, "and revocable");
 });
+
+test("concurrent signups for the same email return 200 and 409, never 500", async () => {
+  const srv = await server("current", { env: { SCRYPT_LOG_N: "14" } });
+  const [r1, r2] = await Promise.all([
+    post(srv, "/auth/signup", { email: "race@x.org", password: "password123" }),
+    post(srv, "/auth/signup", { email: "race@x.org", password: "password123" }),
+  ]);
+  const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409]);
+});
+
+test("account deletion racing with login or changePassword returns 401, never 500", async () => {
+  // N=2^16 makes scrypt slow enough that deleteAccount reliably completes during login/changePassword.
+  const srv = await server("current", { env: { SCRYPT_LOG_N: "16" } });
+  const t1 = await account(srv, "del-login@x.org", "password123");
+  // Start login and delete simultaneously; login either finishes before delete (200) or sees account gone (401), never 500.
+  const [loginRes, delRes] = await Promise.all([
+    post(srv, "/auth/login", { email: "del-login@x.org", password: "password123" }),
+    post(srv, "/account/delete", { password: "password123" }, t1),
+  ]);
+  assert.equal(delRes.status, 200);
+  assert.ok(loginRes.status === 200 || loginRes.status === 401, `expected 200 or 401, got ${loginRes.status}`);
+
+  // Now specifically force delete to commit while login's scrypt is in flight:
+  // with hash slot concurrency=2, firing delete first lets it finish right alongside login.
+  const t2 = await account(srv, "del-pw@x.org", "password123");
+  const [pwRes, delRes2] = await Promise.all([
+    post(srv, "/auth/password", { current: "password123", next: "newpassword1" }, t2),
+    post(srv, "/account/delete", { password: "password123" }, t2),
+  ]);
+  // changePassword does 2 scrypt calls (verify + hash next) vs delete's 1 scrypt call,
+  // so delete reliably finishes while changePassword is awaiting hashPw(next)!
+  assert.equal(delRes2.status, 200);
+  assert.equal(pwRes.status, 401, `changePassword after concurrent delete must be 401, got ${pwRes.status}`);
+});

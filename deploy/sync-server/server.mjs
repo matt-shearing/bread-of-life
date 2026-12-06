@@ -311,7 +311,15 @@ async function signup(body) {
   const { email, password } = credentials(body);
   if (q.accountByEmail.get(email)) throw new HttpError(409, "email in use");
   const account = { id: crypto.randomUUID(), token_version: 0 };
-  q.insertAccount.run(account.id, email, await hashPw(password), Date.now());
+  const pwhash = await hashPw(password);
+  try {
+    q.insertAccount.run(account.id, email, pwhash, Date.now());
+  } catch (e) {
+    if (e?.errcode === 2067 || (e?.code === "ERR_SQLITE_ERROR" && /UNIQUE/i.test(String(e?.message)))) {
+      throw new HttpError(409, "email in use");
+    }
+    throw e;
+  }
   return { token: sign(account) };
 }
 
@@ -322,7 +330,9 @@ async function login(body) {
   // Always hash once, so a wrong email and a wrong password take the same time.
   const ok = account ? await checkPassword(account, password) : (await verifyPw(password, DUMMY_HASH), false);
   if (!ok) throw new HttpError(401, "invalid credentials");
-  return { token: sign(q.accountById.get(account.id)) };
+  const fresh = q.accountById.get(account.id);
+  if (!fresh) throw new HttpError(401, "invalid credentials");
+  return { token: sign(fresh) };
 }
 
 function pull(account, body) {
@@ -392,9 +402,13 @@ async function changePassword(account, body) {
   if (!(await checkPassword(account, String(body.current ?? "")))) throw new HttpError(401, "current password is wrong");
   const next = String(body.next ?? "");
   if (next.length < 8 || next.length > 1024) throw new HttpError(400, "password must be 8 to 1024 characters");
-  q.setHash.run(await hashPw(next), account.id);
+  const nextHash = await hashPw(next);
+  const res = q.setHash.run(nextHash, account.id);
+  if (!res.changes) throw new HttpError(401, "unauthorized");
   q.bumpTokenVersion.run(account.id);
-  return { token: sign(q.accountById.get(account.id)) };
+  const fresh = q.accountById.get(account.id);
+  if (!fresh) throw new HttpError(401, "unauthorized");
+  return { token: sign(fresh) };
 }
 
 async function deleteAccount(account, body) {

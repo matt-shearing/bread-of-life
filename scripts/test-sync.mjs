@@ -336,6 +336,132 @@ for (const flavor of ["v0.4.0", "current"]) {
       assert.equal(await A.db.outbox.count(), 0);
     });
 
+    test("S2b: turning on encryption re-uploads pre-sync rows (updatedAt == null) instead of leaving plaintext", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await device("A");
+      // Write pre-sync rows without updatedAt (untracked, simulating data from before sync existed).
+      await A.db.transaction("rw", [A.db.journal, A.db.prayers, A.db.notes], async (tx) => {
+        A.tracking.untracked(tx);
+        await A.db.journal.put({ id: "j-pre", title: "old", body: "pre-sync secret journal", tags: [], linkedOsis: [], source: "manual", createdAt: 1 });
+        await A.db.prayers.put({ id: "p-pre", title: "pre-sync secret prayer", body: "", category: "personal", status: "active", prayedCount: 0, lastPrayedAt: null, createdAt: 1, answeredAt: null, answerNote: null, linkedOsis: [] });
+        await A.db.notes.put({ id: "John.3.16", osis: "John.3.16", bbcccvvv: 43003016, body: "pre-sync secret note", createdAt: 1 });
+      });
+      assert.equal((await A.db.journal.get("j-pre")).updatedAt, undefined);
+      await A.sync.signup("selfhost", srv.url, "s2pre@x.org", "password123");
+      await A.sync.syncNow();
+      // Server initially holds plaintext with updated_at = 1.
+      assert.equal((await rowOf(srv, "journal", "j-pre")).data.body, "pre-sync secret journal");
+      assert.equal((await rowOf(srv, "journal", "j-pre")).updated_at, 1);
+
+      const r = await A.sync.enableE2E();
+      assert.ok(r.ok);
+      assert.equal(await A.sync.syncNow(), "ok");
+      for (const [tbl, id] of [["journal", "j-pre"], ["prayers", "p-pre"], ["notes", "John.3.16"]]) {
+        const row = await rowOf(srv, tbl, id);
+        assert.equal(typeof row.data.__enc, "string", `${tbl}/${id} must be encrypted on the server`);
+        assert.ok(row.updated_at >= 2, `${tbl}/${id} stamp bumped past 1`);
+        assert.ok(!JSON.stringify(row.data).includes("pre-sync secret"), `${tbl}/${id} has no plaintext leak`);
+      }
+      assert.equal(await A.db.outbox.count(), 0);
+    });
+
+    test("E2E offline/auth guard: enableE2E refuses to mint a split key when server is unreachable or token rejected", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "split@x.org");
+      const on = await A.sync.enableE2E();
+      assert.ok(on.ok);
+      await A.sync.syncNow();
+
+      // B signs in, then loses network before it can pull A's e2e.check.
+      let B = await device("B");
+      assert.ok((await B.sync.login("selfhost", srv.url, "split@x.org", "password123")).ok);
+      B = await device("B", { restartOf: B }); // cold featureCache
+      net.before = async () => new Response("", { status: 503 });
+      assert.equal(await B.sync.syncNow(), "offline");
+      assert.deepEqual(await B.sync.enableE2E(), { ok: false, reason: "offline" });
+      assert.equal((await B.sync.getE2EStatus()).enabled, false, "no split key minted while offline");
+      assert.equal(await B.db.settings.get("e2e.check"), undefined, "no check row minted while offline");
+
+      // Corrupt token -> auth failure refuses to mint a key too.
+      net.before = null;
+      const st = await B.sync.getState();
+      await B.db.syncState.put({ key: "main", value: { ...st, token: st.token.slice(0, -2) + "zz" } });
+      assert.deepEqual(await B.sync.enableE2E(), { ok: false, reason: "auth" });
+      assert.equal((await B.sync.getE2EStatus()).enabled, false, "no split key minted on auth error");
+    });
+
+    test("B9b: legacy devotion put + newer delete in the same pull batch does not resurrect the deleted row", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "b9del@x.org");
+      const { data } = await post(srv, "/auth/login", { email: "b9del@x.org", password: "password123" });
+      const t1 = new Date(2026, 8, 25, 7).getTime();
+      const t2 = t1 + 60_000;
+      await post(srv, "/push", {
+        changes: [
+          { table: "devotions", id: "spurgeon-morning-evening:09-25:0", updatedAt: t1, deleted: false, data: { id: "spurgeon-morning-evening:09-25:0", completedAt: t1 } },
+          { table: "devotions", id: "spurgeon-morning-evening:2026-09-25:0", updatedAt: t2, deleted: true, data: null },
+        ],
+      }, data.token);
+      assert.equal(await A.sync.syncNow(), "ok");
+      assert.equal(await A.db.devotions.get("spurgeon-morning-evening:2026-09-25:0"), undefined, "newer delete wins over legacy put in same pull batch");
+
+      // Reverse order: newer delete first, older legacy put second in the same applyRemote batch.
+      await A.sync.applyRemote([
+        { table: "devotions", id: "spurgeon-morning-evening:2026-09-26:0", updatedAt: t2, deleted: true, data: null },
+        { table: "devotions", id: "spurgeon-morning-evening:09-26:0", updatedAt: t1, deleted: false, data: { id: "spurgeon-morning-evening:09-26:0", completedAt: t1 } },
+      ]);
+      assert.equal(await A.db.devotions.get("spurgeon-morning-evening:2026-09-26:0"), undefined, "older legacy put after newer delete does not resurrect");
+    });
+
+    test("Account switch in-session resets keySync, disables offline reconcile, and re-arms syncedPrefs seeding", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await withKeys(await signedIn(srv, "sw-alice@x.org"));
+      const prefs = await A.load("store/syncedPrefs.ts");
+      prefs.startPrefSync();
+      const on = await A.sync.enableE2E();
+      assert.ok(on.ok);
+      await A.sync.syncNow();
+      await A.keys.setKeySyncEnabled(true);
+      A.ui.getState().setBibleKey("esv", ESV_KEY);
+      await A.keys.keySyncIdle();
+      await A.sync.syncNow();
+      assert.equal(A.ui.getState().keySync, true);
+      assert.ok(A.ui.getState().keySyncAgreed.esv);
+
+      // Sign out in the same session -> keySync disabled, keySyncAgreed cleared.
+      await A.sync.signOut();
+      assert.equal(A.ui.getState().keySync, false, "keySync disabled on sign-out");
+      assert.deepEqual(A.ui.getState().keySyncAgreed, {}, "keySyncAgreed cleared on sign-out");
+
+      // Remove ui.translation from Dexie settings while keeping it in the UI store, then sign into Bob.
+      await A.db.transaction("rw", A.db.settings, async (tx) => {
+        A.tracking.untracked(tx);
+        await A.db.settings.delete("ui.translation");
+      });
+      const r = await A.sync.signup("selfhost", srv.url, "sw-bob@x.org", "password123");
+      assert.ok(r.ok);
+      if (r.needsAccountChoice) await A.sync.resolveAccountChoice("keep-local");
+      assert.equal(await A.sync.syncNow(), "ok");
+      // Wait a tick for the async seedMissing() triggered by onSyncRound.
+      await sleep(30);
+      assert.equal((await A.db.settings.get("ui.translation"))?.value, A.ui.getState().translation, "syncedPrefs re-armed and seeded for the new account");
+      assert.equal(await A.db.apiKeys.count(), 0, "previous account's apiKeys rows cleared on account switch");
+
+      // Offline setKeySyncEnabled(true) must NOT reconcile before reaching the server.
+      const bobE2E = await A.sync.enableE2E();
+      assert.ok(bobE2E.ok);
+      await A.sync.syncNow();
+      net.before = async (url) => (url.endsWith("/pull") || url.endsWith("/push") ? new Response("", { status: 503 }) : undefined);
+      await A.keys.setKeySyncEnabled(true);
+      net.before = null;
+      assert.equal(await A.db.apiKeys.count(), 0, "offline setKeySyncEnabled(true) did not write apiKeys before syncing");
+      prefs.stopPrefSync();
+    });
+
     test("S1: pulled plaintext for an encrypted table is refused once the account encrypts", async () => {
       resetNet();
       const srv = await server(flavor);
@@ -624,6 +750,49 @@ for (const flavor of ["v0.4.0", "current"]) {
         assert.equal((await A.sync.getSyncStatus()).mode, "off");
         assert.equal((await A.db.notes.get("Ps.1.1"))?.body, "x", "the device keeps its own copy");
       });
+
+      test("Offline gateTables does not wipe pending apiKeys or readingLog delete tombstones", async () => {
+        resetNet();
+        const srv = await server(flavor);
+        let A = await withKeys(await signedIn(srv, "offline-gate@x.org"));
+        const on = await A.sync.enableE2E();
+        assert.ok(on.ok);
+        await A.sync.syncNow();
+        await A.keys.setKeySyncEnabled(true);
+        A.ui.getState().setBibleKey("esv", ESV_KEY);
+        await A.keys.keySyncIdle();
+        await A.db.readingLog.put({ id: "2026-10-01:John.3", dayKey: "2026-10-01", osis: "John.3", ho: "JHN", chapter: 3, source: "reader", at: 1000 });
+        await A.sync.syncNow();
+
+        const B = await withKeys(await signedIn(srv, "offline-gate@x.org"));
+        assert.equal(await B.sync.restoreE2E(on.phrase), "ok");
+        await B.keys.setKeySyncEnabled(true);
+        assert.equal(B.ui.getState().bibleKeys.esv, ESV_KEY);
+        assert.ok(await B.db.readingLog.get("2026-10-01:John.3"));
+
+        // Restart A (cold featureCache), go completely offline (including /health), and delete both rows.
+        A = await withKeys(await device("A", { restartOf: A }));
+        A.ui.setState({ keySync: true, bibleKeys: { esv: ESV_KEY, nlt: "", apiBible: "" }, keySyncAgreed: { esv: { value: ESV_KEY, from: "here" } } });
+        const gatedBefore = { ...(await A.sync.getState()).gatedSent };
+        net.before = async () => new Response("", { status: 503 });
+        A.ui.getState().setBibleKey("esv", "");
+        await A.keys.keySyncIdle();
+        await A.db.readingLog.delete("2026-10-01:John.3");
+
+        assert.equal(await A.sync.syncNow(), "offline");
+        assert.equal((await A.db.outbox.get("apiKeys:esv"))?.op, "delete", "apiKeys delete tombstone survived offline round");
+        assert.equal((await A.db.outbox.get("readingLog:2026-10-01:John.3"))?.op, "delete", "readingLog delete tombstone survived offline round");
+        assert.deepEqual((await A.sync.getState()).gatedSent, gatedBefore, "gatedSent not churned while offline");
+
+        // Back online: both tombstones push and remove the rows on B.
+        net.before = null;
+        await syncAll(A, B);
+        await B.keys.reconcileKeys();
+        assert.equal((await rowOf(srv, "apiKeys", "esv"))?.deleted, 1, "apiKeys tombstone reached server");
+        assert.equal((await rowOf(srv, "readingLog", "2026-10-01:John.3"))?.deleted, 1, "readingLog tombstone reached server");
+        assert.equal(B.ui.getState().bibleKeys.esv, "", "key removed on B");
+        assert.equal(await B.db.readingLog.get("2026-10-01:John.3"), undefined, "readingLog entry removed on B");
+      });
     } else {
       test("the v0.4.0 server offers no account actions, so the app shows none", async () => {
         const srv = await server(flavor);
@@ -640,4 +809,43 @@ test("S9: plain http:// self-hosted addresses are flagged unless they stay on th
   assert.equal(sync.isInsecureSyncUrl("https://sync.example.org"), false);
   assert.equal(sync.isInsecureSyncUrl("http://localhost:4000"), false);
   assert.equal(sync.isInsecureSyncUrl("http://nas.local:4000"), false);
+});
+
+test("setChapterDone and setDayDone record read.at on completedAt instead of stamping today", async () => {
+  const A = await device("plan-at");
+  const yesterday = Date.now() - 24 * 60 * 60_000;
+  await A.repos.setChapterDone("plan-a", 0, 0, true, 1, { source: "audio", at: yesterday });
+  assert.equal((await A.db.plans.get("plan-a"))?.completedAt?.[0], yesterday);
+  await A.repos.setDayDone("plan-b", 0, true, { source: "audio", at: yesterday });
+  assert.equal((await A.db.plans.get("plan-b"))?.completedAt?.[0], yesterday);
+});
+
+test("Missler validateLibraryRelPath rejects path traversal, absolute paths, and backslashes", async () => {
+  const d = await device("missler");
+  const { validateLibraryRelPath } = await d.load("data/missler.ts");
+  assert.deepEqual(validateLibraryRelPath("missler-library.json"), ["missler-library.json"]);
+  assert.deepEqual(validateLibraryRelPath("commentary/JHN.json"), ["commentary", "JHN.json"]);
+  assert.deepEqual(validateLibraryRelPath("audio/John/01 Session.mp3"), ["audio", "John", "01 Session.mp3"]);
+  for (const bad of [
+    "",
+    "/etc/passwd",
+    "\\windows\\system32",
+    "audio\\..\\evil.mp3",
+    "../secret.json",
+    "audio/../../evil.mp3",
+    "./evil.mp3",
+    "audio/./evil.mp3",
+    "audio//evil.mp3",
+    "audio/",
+    "C:/evil.mp3",
+    "audio/a\0b.mp3",
+    null,
+  ]) {
+    assert.throws(() => validateLibraryRelPath(bad), /Invalid library path/, `must reject ${JSON.stringify(bad)}`);
+  }
+});
+
+test("licensed html decodeEntities guards out-of-range numeric code points", async () => {
+  const { decodeEntities } = await import("../src/data/licensed/html.ts");
+  assert.equal(decodeEntities("&#99999999; &#x110000; &#0; &#65; &#x2014; &amp;"), "&#99999999; &#x110000; &#0; A — &");
 });

@@ -160,6 +160,9 @@ function ProviderKey({
     setBibleKey(provider, "");
     setDraft("");
     await clearLicensedCache(test).catch(() => {});
+    const st = useUI.getState();
+    if (st.translation === test.id) st.setTranslation("BSB");
+    if (st.parallel === test.id) st.setParallel(null);
     setStatus({
       ok: true,
       text: `Key removed, and the ${test.short} text kept on this device was deleted.${keySync ? " It is removed from your other devices too." : ""}`,
@@ -250,6 +253,9 @@ function ApiBibleKey() {
     for (const c of chosen) await clearLicensedCache(apiBibleTranslation(c)).catch(() => {});
     setBibleKey("apiBible", "");
     setApiBibleBibles([]);
+    const st = useUI.getState();
+    if (st.translation.startsWith(APIBIBLE_PREFIX)) st.setTranslation("BSB");
+    if (st.parallel?.startsWith(APIBIBLE_PREFIX)) st.setParallel(null);
     setDraft("");
     setList(null);
     setStatus({
