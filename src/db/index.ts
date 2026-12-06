@@ -33,6 +33,14 @@ export type PrayerStatus = "active" | "answered" | "archived";
 /** The five built-in categories, plus any user-defined string (custom categories). */
 export type BuiltinPrayerCategory = "personal" | "family" | "community" | "thanksgiving" | "world";
 export type PrayerCategory = BuiltinPrayerCategory | (string & {});
+export type PrayerCadence = "daily" | "weekly" | "monthly";
+
+export interface PrayerUpdate {
+  id: string;
+  at: number;
+  text: string;
+  osis?: string;
+}
 
 export interface Prayer {
   id: string;
@@ -47,7 +55,11 @@ export interface Prayer {
   answerNote: string | null;
   linkedOsis: string[];
   linkedJournalIds?: string[]; // journal entries cross-referenced with this prayer
-  remind?: boolean; // surface daily until prayed for
+  remind?: boolean; // surface on schedule until prayed for
+  cadence?: PrayerCadence; // omitted with remind=true behaves as "daily"
+  dayOfWeek?: number; // 0 (Sun) .. 6 (Sat) when cadence === "weekly"
+  dayOfMonth?: number; // 1 .. 31 when cadence === "monthly"
+  updates?: PrayerUpdate[]; // dated milestones along the prayer journey
 }
 
 export interface JournalEntry {

@@ -34,6 +34,7 @@ import {
   PageHeader,
 } from "@/components/ui";
 import { RichEditor, type RichEditorHandle } from "@/components/journal/RichEditor";
+import { OpenBookDesk } from "@/components/journal/OpenBookDesk";
 import { htmlToText } from "@/lib/htmlToText";
 import { VersePicker, type VerseInsertResult } from "@/components/bible/VersePicker";
 import { cn } from "@/lib/cn";
@@ -58,6 +59,7 @@ type DialogState = { id: string | null; mode: "read" | "edit" };
 
 export function JournalPage() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [deskEntry, setDeskEntry] = useState<JournalEntry | null | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
@@ -105,13 +107,23 @@ export function JournalPage() {
           title="Journal"
           subtitle="Reflections, notes, and what God is teaching you."
           actions={
-            <Button onClick={() => setDialog({ id: null, mode: "edit" })}>
-              <Plus size={16} /> New entry
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                className="hidden md:inline-flex"
+                data-testid="open-book-desk-btn"
+                onClick={() => setDeskEntry(null)}
+              >
+                <BookOpen size={16} /> Open Bible + Journal
+              </Button>
+              <Button onClick={() => setDialog({ id: null, mode: "edit" })}>
+                <Plus size={16} /> New entry
+              </Button>
+            </div>
           }
         />
 
-        {newDraft !== null && !dialog && (
+        {newDraft !== null && !dialog && deskEntry === undefined && (
           <button
             type="button"
             data-testid="journal-draft-hint"
@@ -238,7 +250,22 @@ export function JournalPage() {
         <EntryDialog
           id={dialog.id}
           initialMode={dialog.mode}
+          onOpenInDesk={(entry) => {
+            setDialog(null);
+            setDeskEntry(entry);
+          }}
           onClose={() => setDialog(null)}
+        />
+      )}
+
+      {deskEntry !== undefined && (
+        <OpenBookDesk
+          entry={deskEntry}
+          onSaved={(savedId) => {
+            setDeskEntry(undefined);
+            setDialog({ id: savedId, mode: "read" });
+          }}
+          onClose={() => setDeskEntry(undefined)}
         />
       )}
     </PageBody>
@@ -250,15 +277,20 @@ export function JournalPage() {
 function EntryDialog({
   id,
   initialMode,
+  onOpenInDesk,
   onClose,
 }: {
   id: string | null;
   initialMode: "read" | "edit";
+  onOpenInDesk: (entry: JournalEntry) => void;
   onClose: () => void;
 }) {
   const [curId, setCurId] = useState(id);
   const [mode, setMode] = useState(initialMode);
-  const entry = useLiveQuery(() => (curId ? db.journal.get(curId) : undefined), [curId]);
+  const entry = useLiveQuery(
+    async () => (curId ? (await db.journal.get(curId)) ?? null : undefined),
+    [curId],
+  );
   // The editor registers its "close, but ask first if there are changes" here so
   // the Android back gesture goes through the same path as Escape and Cancel.
   const editorBack = useRef<(() => boolean) | null>(null);
@@ -278,8 +310,8 @@ function EntryDialog({
 
   if (mode === "edit") {
     // For an existing entry, wait until it's loaded before mounting the editor
-    // so the fields initialise from real data.
-    if (curId && entry === undefined) return null;
+    // so the fields initialise from real data (and bail if it vanished).
+    if (curId && !entry) return null;
     return (
       <EntryEditor
         key={curId ?? "new"}
@@ -298,7 +330,14 @@ function EntryDialog({
   }
 
   if (!entry) return null;
-  return <EntryReadView entry={entry} onEdit={() => setMode("edit")} onClose={onClose} />;
+  return (
+    <EntryReadView
+      entry={entry}
+      onEdit={() => setMode("edit")}
+      onOpenInDesk={() => onOpenInDesk(entry)}
+      onClose={onClose}
+    />
+  );
 }
 
 /* --------------------------------- read view ---------------------------------- */
@@ -306,10 +345,12 @@ function EntryDialog({
 function EntryReadView({
   entry,
   onEdit,
+  onOpenInDesk,
   onClose,
 }: {
   entry: JournalEntry;
   onEdit: () => void;
+  onOpenInDesk: () => void;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -475,6 +516,13 @@ function EntryReadView({
           </Button>
           <Button variant="ghost" className={COARSE_H} onClick={onClose}>
             Close
+          </Button>
+          <Button
+            variant="outline"
+            className={cn("hidden md:inline-flex", COARSE_H)}
+            onClick={onOpenInDesk}
+          >
+            <BookOpen size={15} /> Open in desk
           </Button>
           <Button className={COARSE_H} onClick={onEdit}>
             <Pencil size={15} /> Edit
