@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Brain, Check, Eye, Flame, PenLine, Sparkles, Trash2 } from "lucide-react";
+import { Brain, Check, Eye, Flame, Lightbulb, PenLine, Sparkles, Trash2 } from "lucide-react";
 import { db, type MemoryCard } from "@/db";
 import { addMemoryVerse, gradeReview, isMemorised, removeMemoryVerse, type Grade } from "@/db/repos";
 import { getChapterFor } from "@/data/bible";
@@ -9,14 +9,30 @@ import { MEMORY_STARTERS } from "@/data/memoryStarters";
 import { useUI } from "@/store/ui";
 import { useOpenRef } from "@/lib/useOpenRef";
 import { Button, Card, CardContent, PageHeader } from "@/components/ui";
+import { showUndoToast } from "@/components/confirm";
 import { cn } from "@/lib/cn";
 
-const GRADES: { grade: Grade; label: string; hint: string; className: string }[] = [
-  { grade: "again", label: "Again", hint: "blanked out", className: "border-rose-300 text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40" },
-  { grade: "hard", label: "Hard", hint: "a struggle", className: "border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40" },
-  { grade: "good", label: "Good", hint: "got it", className: "border-sky-300 text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40" },
-  { grade: "easy", label: "Easy", hint: "effortless", className: "border-green-300 text-green-700 hover:bg-green-50 dark:text-green-300 dark:hover:bg-green-950/40" },
+const GRADES: { grade: Grade; key: string; label: string; hint: string; className: string }[] = [
+  { grade: "again", key: "1", label: "Again", hint: "blanked out", className: "border-rose-300 text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40" },
+  { grade: "hard", key: "2", label: "Hard", hint: "a struggle", className: "border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40" },
+  { grade: "good", key: "3", label: "Good", hint: "got it", className: "border-sky-300 text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40" },
+  { grade: "easy", key: "4", label: "Easy", hint: "effortless", className: "border-green-300 text-green-700 hover:bg-green-50 dark:text-green-300 dark:hover:bg-green-950/40" },
 ];
+
+/** Keep only the first letter of each word (plus punctuation/whitespace) as a gentle recall cue. */
+function firstLettersVerse(text: string): string {
+  return text
+    .split(/(\s+)/)
+    .map((tok) => {
+      if (!tok || /^\s+$/.test(tok)) return tok;
+      const lead = tok.match(/^[^A-Za-z]*/)?.[0] ?? "";
+      const trail = tok.match(/[^A-Za-z]*$/)?.[0] ?? "";
+      const core = tok.slice(lead.length, tok.length - trail.length);
+      if (!core) return tok;
+      return `${lead}${core[0]}${"_".repeat(Math.max(0, core.length - 1))}${trail}`;
+    })
+    .join("");
+}
 
 /** Blank out ~1 in 3 of the longer words for a fill-in-the-blank test card. */
 function blankVerse(text: string): { display: string; blanks: number } {
@@ -53,7 +69,21 @@ export function MemoryLanePage() {
   const [done, setDone] = useState(false);
   const [addingStarters, setAddingStarters] = useState(false);
 
-  const now = Date.now();
+  // Snapshot `now` in state so `useMemo` only recomputes when cards change or the clock ticks.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = window.setInterval(tick, 60_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+
   const due = useMemo(() => (cards ?? []).filter((c) => c.dueAt <= now), [cards, now]);
 
   function startReview() {
@@ -64,6 +94,12 @@ export function MemoryLanePage() {
     setReviewedCount(0);
     setRevealed(false);
     setDone(false);
+  }
+
+  function exitReview() {
+    setQueue(null);
+    setDone(false);
+    setNow(Date.now());
   }
 
   const grading = useRef(false);
@@ -85,6 +121,7 @@ export function MemoryLanePage() {
         // Deck cleared.
         setQueue([]);
         setDone(true);
+        setNow(Date.now());
         recordMemoryReview();
       }
     } finally {
@@ -102,6 +139,7 @@ export function MemoryLanePage() {
           await addMemoryVerse({ ho: s.ho, chapter: s.chapter, verse: s.verse, text: item.text, source: "starter" });
         }
       }
+      setNow(Date.now());
     } catch (e) {
       console.warn("Adding starter verses failed", e);
     } finally {
@@ -123,10 +161,7 @@ export function MemoryLanePage() {
         <div className="mx-auto max-w-2xl px-4 py-6 md:px-8 md:py-10">
           <div className="mb-6 flex items-center justify-between">
             <button
-              onClick={() => {
-                setQueue(null);
-                setDone(false);
-              }}
+              onClick={exitReview}
               className="text-sm text-muted-foreground hover:text-foreground"
             >
               ← Memory Lane
@@ -143,9 +178,10 @@ export function MemoryLanePage() {
           </div>
 
           {done || !current ? (
-            <SessionDone streak={memoryStreak} reviewed={reviewedCount} onBack={() => setQueue(null)} />
+            <SessionDone streak={memoryStreak} reviewed={reviewedCount} onBack={exitReview} />
           ) : (
             <ReviewCard
+              key={`${current.id}-${reviewedCount}`}
               card={current}
               // A test card every 3rd review (deterministic within the session).
               test={reviewedCount % 3 === 2}
@@ -214,7 +250,12 @@ export function MemoryLanePage() {
 
             <div className="space-y-2">
               {cards.map((c) => (
-                <PoolRow key={c.id} card={c} onOpen={() => openRef(c.ho, c.chapter, c.verse, { path: "/memory", label: "Memory Lane" })} />
+                <PoolRow
+                  key={c.id}
+                  card={c}
+                  now={now}
+                  onOpen={() => openRef(c.ho, c.chapter, c.verse, { path: "/memory", label: "Memory Lane" })}
+                />
               ))}
             </div>
 
@@ -260,34 +301,101 @@ function ReviewCard({
   onReveal: () => void;
   onGrade: (g: Grade) => void;
 }) {
-  const blanked = useMemo(() => (test ? blankVerse(card.text) : null), [test, card.text]);
-  const isTest = !!blanked && blanked.blanks > 0;
+  const firstLetters = useMemo(() => firstLettersVerse(card.text), [card.text]);
+  const blanked = useMemo(() => blankVerse(card.text), [card.text]);
+  const isTest = test && blanked.blanks > 0;
+  // Progressive hint ladder: 0 = prompt, 1 = first letters, 2 = fill-in-the-blanks.
+  const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
+
+  // Desktop keyboard shortcuts: Space to reveal, 1–4 to grade when revealed.
+  const actionsRef = useRef({ revealed, onReveal, onGrade });
+  actionsRef.current = { revealed, onReveal, onGrade };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest("input, textarea, select, [contenteditable]")) return;
+      const { revealed: isRevealed, onReveal: reveal, onGrade: gradeCard } = actionsRef.current;
+      if (!isRevealed) {
+        if (e.key === " " || e.code === "Space") {
+          if (target && target.closest("button, a")) return;
+          e.preventDefault();
+          reveal();
+        }
+        return;
+      }
+      const match = GRADES.find((g) => g.key === e.key);
+      if (match) {
+        e.preventDefault();
+        gradeCard(match.grade);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const showBlanks = isTest || hintLevel === 2;
+  const showFirstLetters = !isTest && hintLevel === 1;
+  const nextHintLabel =
+    isTest
+      ? null
+      : hintLevel === 0
+        ? "Hint: First letters"
+        : hintLevel === 1 && blanked.blanks > 0
+          ? "Hint: Fill-in-the-blanks"
+          : null;
+
+  function stepHint() {
+    if (hintLevel === 0) setHintLevel(1);
+    else if (hintLevel === 1 && blanked.blanks > 0) setHintLevel(2);
+  }
 
   return (
-    <Card className="p-8">
-      <div className="mb-4 flex items-center justify-center gap-2 text-center">
+    <Card className="p-6 sm:p-8">
+      <div className="mb-4 flex flex-wrap items-center justify-center gap-2 text-center">
         <span className="font-serif text-xl font-bold text-primary-700 dark:text-primary-300">{card.reference}</span>
-        {isTest && (
+        {showBlanks && !revealed && (
           <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
             <PenLine size={12} />
             fill the blanks
+          </span>
+        )}
+        {showFirstLetters && !revealed && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
+            <Lightbulb size={12} />
+            first letters
           </span>
         )}
       </div>
 
       {!revealed ? (
         <div className="text-center">
-          {isTest ? (
+          {showBlanks ? (
             <p className="mx-auto max-w-lg whitespace-pre-wrap font-serif text-lg leading-loose text-foreground/90">
-              {blanked!.display}
+              {blanked.display}
+            </p>
+          ) : showFirstLetters ? (
+            <p className="mx-auto max-w-lg whitespace-pre-wrap font-serif text-lg leading-loose tracking-wide text-foreground/90">
+              {firstLetters}
             </p>
           ) : (
             <p className="text-muted-foreground">Recall the verse from memory, then reveal it.</p>
           )}
-          <Button className="mt-6" onClick={onReveal}>
-            <Eye size={16} />
-            Reveal verse
-          </Button>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+            {nextHintLabel && (
+              <Button variant="outline" onClick={stepHint}>
+                <Lightbulb size={16} />
+                {nextHintLabel}
+              </Button>
+            )}
+            <Button onClick={onReveal}>
+              <Eye size={16} />
+              Reveal verse
+            </Button>
+          </div>
+          <p className="mt-3 hidden text-xs text-muted-foreground [@media(pointer:fine)]:block">
+            Press <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">Space</kbd> to reveal
+          </p>
         </div>
       ) : (
         <>
@@ -299,15 +407,23 @@ function ReviewCard({
                 key={g.grade}
                 onClick={() => onGrade(g.grade)}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 rounded-lg border bg-background px-3 py-2.5 transition-colors",
+                  "flex flex-col items-center gap-0.5 rounded-lg border bg-background px-3 py-2.5 transition-colors [@media(pointer:coarse)]:min-h-[44px]",
                   g.className,
                 )}
               >
-                <span className="text-sm font-semibold">{g.label}</span>
+                <span className="flex items-center gap-1.5 text-sm font-semibold">
+                  {g.label}
+                  <kbd className="hidden rounded border border-current/25 px-1 text-[10px] font-mono opacity-60 [@media(pointer:fine)]:inline">
+                    {g.key}
+                  </kbd>
+                </span>
                 <span className="text-[11px] opacity-70">{g.hint}</span>
               </button>
             ))}
           </div>
+          <p className="mt-3 hidden text-center text-xs text-muted-foreground [@media(pointer:fine)]:block">
+            Press <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[11px]">1</kbd>–<kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[11px]">4</kbd> to grade
+          </p>
         </>
       )}
     </Card>
@@ -335,12 +451,24 @@ function SessionDone({ streak, reviewed, onBack }: { streak: number; reviewed: n
   );
 }
 
-function PoolRow({ card, onOpen }: { card: MemoryCard; onOpen: () => void }) {
+function PoolRow({ card, now, onOpen }: { card: MemoryCard; now: number; onOpen: () => void }) {
   const mastered = isMemorised(card);
   const dueLabel =
-    card.dueAt <= Date.now()
+    card.dueAt <= now
       ? "due now"
       : `due ${new Date(card.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+
+  async function remove() {
+    const snapshot: MemoryCard = { ...card };
+    await removeMemoryVerse(card.id);
+    showUndoToast({
+      message: `Removed ${card.reference} from Memory Lane`,
+      onUndo: async () => {
+        await db.memory.put(snapshot);
+      },
+    });
+  }
+
   return (
     <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
       <button onClick={onOpen} className="min-w-0 flex-1 text-left">
@@ -356,7 +484,7 @@ function PoolRow({ card, onOpen }: { card: MemoryCard; onOpen: () => void }) {
       </button>
       <span className="shrink-0 text-xs text-muted-foreground">{dueLabel}</span>
       <button
-        onClick={() => removeMemoryVerse(card.id)}
+        onClick={() => void remove()}
         aria-label="Remove from Memory Lane"
         className="flex shrink-0 items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-destructive [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
       >

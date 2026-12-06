@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { ArrowLeft, BookOpen, Check, CheckCircle2, Play, Plus, RotateCcw, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckCircle2, Eye, EyeOff, Play, Plus, RotateCcw, Star, Trash2 } from "lucide-react";
 import { db } from "@/db";
 import { addCustomPlan, deleteCustomPlan, setDayDone, startPlan, resetPlan } from "@/db/repos";
 import { buildReadingRange, getPlans, type Plan } from "@/data/plans";
 import { BOOKS, refRange } from "@/lib/osis";
 import { useUI } from "@/store/ui";
-import { useOpenRef } from "@/lib/useOpenRef";
 import { Badge, Button, Card, Dialog, DialogContent, DialogDescription, DialogTitle, Input, PageHeader } from "@/components/ui";
 import { cn } from "@/lib/cn";
 
@@ -43,6 +42,7 @@ export function PlansPage() {
   if (selected) {
     return (
       <PlanDetail
+        key={selected.id}
         plan={selected}
         completed={byId.get(selected.id)?.completedDays ?? []}
         started={byId.has(selected.id)}
@@ -124,15 +124,33 @@ function PlanDetail({
 }) {
   const navigate = useNavigate();
   const { activePlanId, setActivePlan } = useUI();
-  const openRef = useOpenRef();
   const doneSet = new Set(completed);
   const today = firstIncomplete(plan.days.length, completed);
   const isActive = activePlanId === plan.id;
+  const [hideCompleted, setHideCompleted] = useState(false);
+  const nextUpRef = useRef<HTMLDivElement | null>(null);
+  const scrolledRef = useRef(false);
+
+  // Auto-scroll to the "Next up" day card on mount/expand when progress is past Day 1.
+  useEffect(() => {
+    if (scrolledRef.current || today <= 0 || today >= plan.days.length) return;
+    const el = nextUpRef.current;
+    if (!el) return;
+    scrolledRef.current = true;
+    const raf = requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [today, plan.days.length]);
 
   async function makeActive() {
     await startPlan(plan.id);
     setActivePlan(plan.id);
   }
+
+  const visibleDays = plan.days
+    .map((readings, day) => ({ readings, day, isDone: doneSet.has(day) }))
+    .filter((d) => !hideCompleted || !d.isDone);
 
   return (
     <div className="h-full overflow-y-auto">
@@ -153,89 +171,117 @@ function PlanDetail({
             </>
           }
           actions={
-          <>
-            {today < plan.days.length && (
-              <Button
-                size="sm"
-                onClick={async () => {
-                  await makeActive();
-                  navigate(`/guided/${plan.id}/${today}`);
-                }}
-              >
-                <Play size={15} /> Start today's reading
+            <>
+              {today < plan.days.length && (
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    await makeActive();
+                    navigate(`/guided/${plan.id}/${today}`);
+                  }}
+                >
+                  <Play size={15} /> Start today's reading
+                </Button>
+              )}
+              <Button variant={isActive ? "secondary" : "outline"} size="sm" onClick={makeActive}>
+                <Star size={15} /> {isActive ? "Active plan" : "Set as active"}
               </Button>
-            )}
-            <Button variant={isActive ? "secondary" : "outline"} size="sm" onClick={makeActive}>
-              <Star size={15} /> {isActive ? "Active plan" : "Set as active"}
-            </Button>
-            {started && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  resetPlan(plan.id);
-                  if (isActive) setActivePlan(null);
-                }}
-              >
-                <RotateCcw size={15} /> Reset
-              </Button>
-            )}
-            {isCustom && (
-              <Button variant="ghost" size="sm" onClick={onDelete}>
-                <Trash2 size={15} /> Delete plan
-              </Button>
-            )}
-          </>
+              {started && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    resetPlan(plan.id);
+                    if (isActive) setActivePlan(null);
+                  }}
+                >
+                  <RotateCcw size={15} /> Reset
+                </Button>
+              )}
+              {isCustom && (
+                <Button variant="ghost" size="sm" onClick={onDelete}>
+                  <Trash2 size={15} /> Delete plan
+                </Button>
+              )}
+            </>
           }
         />
 
-        <div className="space-y-2">
-          {plan.days.map((readings, day) => {
-            const isDone = doneSet.has(day);
-            const isToday = day === today;
-            return (
-              <Card
-                key={day}
-                className={cn(
-                  "flex items-center gap-3 p-3",
-                  isToday && "border-primary/50 bg-primary/5",
-                  isDone && "opacity-70",
-                )}
-              >
-                <button
-                  onClick={() => setDayDone(plan.id, day, !isDone)}
-                  aria-label={isDone ? "Mark not done" : "Mark done"}
-                  className={cn(
-                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2",
-                    isDone ? "border-success bg-success text-success-foreground" : "border-border",
-                  )}
-                >
-                  {isDone && <Check size={15} />}
-                </button>
-                <div className="w-14 shrink-0 text-sm font-semibold text-muted-foreground">Day {day + 1}</div>
-                <div className="flex flex-1 flex-wrap gap-1.5">
-                  {readings.map((r, i) => (
+        {completed.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              {hideCompleted
+                ? `Showing ${visibleDays.length} remaining ${visibleDays.length === 1 ? "day" : "days"}`
+                : `${plan.days.length} days total`}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={hideCompleted}
+              onClick={() => setHideCompleted((v) => !v)}
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground [@media(pointer:coarse)]:h-11"
+            >
+              {hideCompleted ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}
+              {hideCompleted ? `Show completed days (${completed.length})` : "Hide completed days"}
+            </Button>
+          </div>
+        )}
+
+        {visibleDays.length === 0 ? (
+          <Card className="p-6 text-center text-sm text-muted-foreground">
+            <p>All {plan.days.length} days are complete.</p>
+            <Button variant="ghost" size="sm" className="mt-2" onClick={() => setHideCompleted(false)}>
+              Show completed days
+            </Button>
+          </Card>
+        ) : (
+          <div className="space-y-2">
+            {visibleDays.map(({ readings, day, isDone }) => {
+              const isNextUp = day === today;
+              return (
+                <div key={day} ref={isNextUp ? nextUpRef : undefined}>
+                  <Card
+                    data-testid={isNextUp ? "plan-next-up" : undefined}
+                    className={cn(
+                      "flex items-center gap-3 p-3",
+                      isNextUp && "border-primary/50 bg-primary/5",
+                      isDone && "opacity-70",
+                    )}
+                  >
                     <button
-                      key={i}
-                      onClick={() => {
-                        openRef(r.ho, r.chapter, r.vStart, { path: "/plans", label: "Plans" });
-                      }}
-                      className="rounded-md border border-border px-2 py-1 text-sm hover:border-primary/40 hover:bg-accent"
+                      onClick={() => setDayDone(plan.id, day, !isDone)}
+                      aria-label={isDone ? "Mark not done" : "Mark done"}
+                      className={cn(
+                        "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 after:absolute after:-inset-2 after:content-['']",
+                        isDone ? "border-success bg-success text-success-foreground" : "border-border",
+                      )}
                     >
-                      {refRange(r.ho, r.chapter, r.vStart, r.vEnd)}
+                      {isDone && <Check size={15} />}
                     </button>
-                  ))}
+                    <div className="w-14 shrink-0 text-sm font-semibold text-muted-foreground">Day {day + 1}</div>
+                    <div className="flex flex-1 flex-wrap gap-1.5">
+                      {readings.map((r, i) => (
+                        <button
+                          key={i}
+                          onClick={() => navigate(`/guided/${plan.id}/${day}?reading=${i}`)}
+                          className="rounded-md border border-border px-2 py-1 text-sm hover:border-primary/40 hover:bg-accent [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                        >
+                          {refRange(r.ho, r.chapter, r.vStart, r.vEnd)}
+                        </button>
+                      ))}
+                    </div>
+                    {isNextUp && !isDone && (
+                      <span className="hidden shrink-0 items-center gap-1 text-xs font-medium text-primary-700 dark:text-primary-400 sm:flex">
+                        <BookOpen size={13} /> Next up
+                      </span>
+                    )}
+                    {isDone && <CheckCircle2 size={16} className="shrink-0 text-success" />}
+                  </Card>
                 </div>
-                {isToday && !isDone && (
-                  <span className="hidden shrink-0 items-center gap-1 text-xs font-medium text-primary-700 dark:text-primary-400 sm:flex">
-                    <BookOpen size={13} /> Today
-                  </span>
-                )}
-                {isDone && <CheckCircle2 size={16} className="shrink-0 text-success" />}
-              </Card>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

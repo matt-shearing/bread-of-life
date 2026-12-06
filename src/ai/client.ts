@@ -28,8 +28,11 @@ export async function streamCompanion(
   system: string,
   history: ChatMessage[],
   onDelta: (chunk: string) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const f = await getFetch();
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const meta = PROVIDERS[config.provider];
 
   let url: string;
@@ -62,11 +65,12 @@ export async function streamCompanion(
     };
   }
 
-  const res = await f(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await f(url, { method: "POST", headers, body: JSON.stringify(body), signal });
   if (!res.ok) throw new Error(`${meta.label} ${res.status}: ${await res.text()}`);
   if (!res.body) {
     // No stream available — fall back to a whole-response read.
     const text = await res.text();
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     onDelta(text);
     return text;
   }
@@ -89,23 +93,38 @@ export async function streamCompanion(
     }
   };
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nl: number;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      try {
-        handle(JSON.parse(data));
-      } catch {
-        /* keep-alive / partial line — ignore */
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted) {
+    onAbort();
+    throw new DOMException("Aborted", "AbortError");
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    for (;;) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      buffer += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        try {
+          handle(JSON.parse(data));
+        } catch {
+          /* keep-alive / partial line — ignore */
+        }
       }
     }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
   return full.trim();
 }
