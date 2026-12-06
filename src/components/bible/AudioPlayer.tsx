@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Headphones, Pause, Play } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "@/components/ui";
 import { useUI } from "@/store/ui";
-import { useAudioSelector, playQueue, toggle, isCurrentChapter } from "@/audio/controller";
+import { useAudioSelector, playQueue, toggle } from "@/audio/controller";
 import { trackFromAudio, buildContinuousQueue } from "@/audio/queue";
 import { recordProgress } from "@/db/repos";
 import { cn } from "@/lib/cn";
@@ -25,7 +25,10 @@ export function AudioPlayer({
   onStart?: (label: string) => void;
 }) {
   const { ho, chapter, translation } = useUI();
-  const playing = useAudioSelector((s) => s.playing);
+  const { playing, isThis } = useAudioSelector((s) => {
+    const t = s.queue[s.index];
+    return { playing: s.playing, isThis: !!t && t.ho === ho && t.chapter === chapter };
+  });
   const narrators = audio ? Object.keys(audio) : [];
   const [narrator, setNarrator] = useState(narrators[0] ?? "");
 
@@ -36,7 +39,6 @@ export function AudioPlayer({
 
   if (!audio || narrators.length === 0) return null;
 
-  const isThis = isCurrentChapter(ho, chapter);
   const showPause = isThis && playing;
 
   async function start(label: string) {

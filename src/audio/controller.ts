@@ -622,9 +622,9 @@ export function setSleepTimer(choice: SleepChoice | null) {
   } else if (choice) {
     next = { kind: choice.endOf === "reading" && hasReadings(state) ? "reading" : "chapter" };
   }
-  if (mainEngine.supportsNativeSleepTimer) {
+  if (engine.supportsNativeSleepTimer) {
     set({ sleep: next });
-    mainEngine.setSleepTimer?.(sleepToNative(next));
+    engine.setSleepTimer?.(sleepToNative(next));
     return;
   }
   clearSleep();
@@ -658,6 +658,11 @@ export function shallowEqual<T>(a: T, b: T): boolean {
   return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && Object.is(a[k], b[k]));
 }
 
+/** The current audio snapshot, for one-shot reads (e.g. pinning a timestamp without subscribing). */
+export function getAudioState(): AudioState {
+  return state;
+}
+
 /**
  * Part of the audio state: the component re-renders only when what `select` returns
  * changes (compared shallowly), not on every time update.
@@ -665,14 +670,14 @@ export function shallowEqual<T>(a: T, b: T): boolean {
  *   const { playing, loading } = useAudioSelector((s) => ({ playing: s.playing, loading: s.loading }));
  */
 export function useAudioSelector<T>(select: (s: AudioState) => T, isEqual: (a: T, b: T) => boolean = shallowEqual): T {
-  const last = useRef<{ from: AudioState; value: T } | null>(null);
+  const last = useRef<{ from: AudioState; select: (s: AudioState) => T; value: T } | null>(null);
   const read = () => {
     const prev = last.current;
-    if (prev && prev.from === state) return prev.value;
+    if (prev && prev.from === state && prev.select === select) return prev.value;
     const value = select(state);
-    // Same selection from a newer state: keep the old value so React sees no change.
+    // Same selection from a newer state (or re-rendered selector): keep the old value so React sees no change.
     const kept = prev && isEqual(prev.value, value) ? prev.value : value;
-    last.current = { from: state, value: kept };
+    last.current = { from: state, select, value: kept };
     return kept;
   };
   return useSyncExternalStore(subscribe, read, read);

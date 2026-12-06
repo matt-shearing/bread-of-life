@@ -48,6 +48,12 @@ use crate::media_keys::{MediaKeys, Playback};
 /// finer than that. Nothing plays: the thread blocks until the next command instead.
 const TICK: Duration = Duration::from_millis(50);
 
+/// Cap downloaded audio in memory so a misbehaving server cannot OOM the desktop app.
+const MAX_AUDIO_BYTES: usize = 150 * 1024 * 1024;
+/// Network timeouts for remote narration streams so a stalled host never hangs forever.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /* --------------------------------- messages --------------------------------- */
 
 enum Cmd {
@@ -57,6 +63,10 @@ enum Cmd {
     Load {
         bytes: Vec<u8>,
         start_sec: f64,
+        generation: u64,
+    },
+    /// The fetch for `generation` failed: release any open audio sink and clear MPRIS.
+    Fail {
         generation: u64,
     },
     Play,
@@ -204,8 +214,24 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, media: Arc<MediaKeys>) {
                         player = None;
                         sink = None;
                         shared.set_error(e);
+                        media.track("", "");
                     }
                 }
+            }
+            Ok(Cmd::Fail { generation }) => {
+                if generation != shared.generation.load(Ordering::SeqCst) {
+                    continue; // superseded by a newer load or stop
+                }
+                active = false;
+                if let Some(p) = player.take() {
+                    p.stop();
+                }
+                // Release any previously open device and clear stale MPRIS metadata.
+                sink = None;
+                shared.playing.store(false, Ordering::Relaxed);
+                shared.position_ms.store(0, Ordering::Relaxed);
+                shared.duration_ms.store(0, Ordering::Relaxed);
+                media.track("", "");
             }
             Ok(Cmd::Play) => {
                 if let (true, Some(p)) = (active, &player) {
@@ -514,6 +540,8 @@ fn http() -> &'static tauri_plugin_http::reqwest::Client {
     CLIENT.get_or_init(|| {
         tauri_plugin_http::reqwest::Client::builder()
             .user_agent(concat!("bread-of-life/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .read_timeout(HTTP_READ_TIMEOUT)
             .build()
             .unwrap_or_else(|_| tauri_plugin_http::reqwest::Client::new())
     })
@@ -531,8 +559,13 @@ enum Fetch {
 /// skipped over.
 async fn read_bytes(url: &str, still_wanted: impl Fn() -> bool) -> Result<Vec<u8>, Fetch> {
     match resolve(url).map_err(Fetch::Failed)? {
-        Origin::Local(path) => std::fs::read(&path)
-            .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display()))),
+        Origin::Local(path) => {
+            let p = path.clone();
+            tauri::async_runtime::spawn_blocking(move || std::fs::read(&p))
+                .await
+                .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display())))?
+                .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display())))
+        }
         Origin::Remote(url) => {
             let mut response = http()
                 .get(&url)
@@ -542,13 +575,29 @@ async fn read_bytes(url: &str, still_wanted: impl Fn() -> bool) -> Result<Vec<u8
             if !response.status().is_success() {
                 return Err(Fetch::Failed(format!("audio request failed: HTTP {}", response.status())));
             }
+            if let Some(len) = response.content_length() {
+                if len > MAX_AUDIO_BYTES as u64 {
+                    return Err(Fetch::Failed(format!(
+                        "audio file exceeds {} MiB limit",
+                        MAX_AUDIO_BYTES >> 20
+                    )));
+                }
+            }
             let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0).min(64 << 20) as usize);
             loop {
                 if !still_wanted() {
                     return Err(Fetch::Superseded);
                 }
                 match response.chunk().await {
-                    Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                    Ok(Some(chunk)) => {
+                        if bytes.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+                            return Err(Fetch::Failed(format!(
+                                "audio file exceeds {} MiB limit",
+                                MAX_AUDIO_BYTES >> 20
+                            )));
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
                     Ok(None) => return Ok(bytes),
                     Err(e) => return Err(Fetch::Failed(format!("cannot read audio: {e}"))),
                 }
@@ -621,6 +670,7 @@ pub fn desktop_audio_load(
             Err(Fetch::Failed(e)) => {
                 if current() {
                     shared.set_error(e);
+                    let _ = tx.send(Cmd::Fail { generation });
                 }
             }
         }

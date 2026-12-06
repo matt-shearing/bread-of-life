@@ -1,5 +1,5 @@
 import { Headphones, Loader2, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
-import { useAudioSelector, toggle, next, prev, stop, seekTo } from "@/audio/controller";
+import { useAudioSelector, toggle, next, prev, stop, seekTo, seekBy } from "@/audio/controller";
 import { formatClock as fmt } from "@/lib/day";
 import { useOpenNowPlaying } from "./NowPlaying";
 import { SleepBadge } from "./SleepTimer";
@@ -25,23 +25,38 @@ export function MiniPlayer() {
 
   if (!track) return null;
 
-  const pct = duration ? (currentTime / duration) * 100 : 0;
+  const pct = duration ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
     <div className="shrink-0 border-t border-border bg-card/95 backdrop-blur">
       {/* seek bar */}
       <div
-        className="group h-1.5 w-full cursor-pointer bg-muted"
+        role="slider"
+        tabIndex={0}
+        aria-label="Seek audio"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration)}
+        aria-valuenow={Math.round(currentTime)}
+        aria-valuetext={`${fmt(currentTime)} of ${fmt(duration)}`}
+        className="group h-1.5 w-full cursor-pointer bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           if (duration) seekTo(((e.clientX - r.left) / r.width) * duration);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") seekBy(-5);
+          else if (e.key === "ArrowRight") seekBy(5);
+          else if (e.key === "Home") seekTo(0);
+          else if (e.key === "End" && duration > 0) seekTo(duration);
+          else return;
+          e.preventDefault();
         }}
       >
         <div className="h-full bg-primary transition-[width]" style={{ width: `${pct}%` }} />
       </div>
       <div className="flex items-center gap-1.5 px-3 py-2">
         <button
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left [@media(pointer:coarse)]:min-h-11"
           onClick={openNowPlaying}
           aria-label={`Now playing: ${track.title}. Open the player`}
         >
@@ -65,23 +80,35 @@ export function MiniPlayer() {
         </button>
 
         {multi && (
-          <button onClick={prev} aria-label="Previous" className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent">
+          <button
+            onClick={prev}
+            aria-label="Previous"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+          >
             <SkipBack style={{ width: 18, height: 18 }} />
           </button>
         )}
         <button
           onClick={toggle}
           aria-label={playing ? "Pause" : "Play"}
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90"
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
         >
           {playing ? <Pause style={{ width: 18, height: 18 }} /> : <Play style={{ width: 18, height: 18 }} />}
         </button>
         {multi && (
-          <button onClick={next} aria-label="Next" className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent">
+          <button
+            onClick={next}
+            aria-label="Next"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+          >
             <SkipForward style={{ width: 18, height: 18 }} />
           </button>
         )}
-        <button onClick={stop} aria-label="Close player" className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent">
+        <button
+          onClick={stop}
+          aria-label="Close player"
+          className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+        >
           <X style={{ width: 17, height: 17 }} />
         </button>
       </div>

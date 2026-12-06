@@ -322,6 +322,7 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private fun readWav(file: File): WavData? {
         if (!file.exists() || file.length() < 12) return null
         val all = file.readBytes()
+        if (all.size < 12) return null
         val bb = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
         if (String(all, 0, 4) != "RIFF" || String(all, 8, 4) != "WAVE") return null
         var pos = 12
@@ -331,13 +332,21 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
             val size = bb.getInt(pos + 4)
             val body = pos + 8
             if (id == "fmt ") {
-                format = WavFormat(bb.getShort(body + 2).toInt(), bb.getInt(body + 4), bb.getShort(body + 14).toInt())
+                if (size < 16 || body + 16 > all.size) return null
+                val channels = bb.getShort(body + 2).toInt()
+                val sampleRate = bb.getInt(body + 4)
+                val bitsPerSample = bb.getShort(body + 14).toInt()
+                if (channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0) return null
+                val fmt = WavFormat(channels, sampleRate, bitsPerSample)
+                if (fmt.blockAlign <= 0 || fmt.byteRate <= 0) return null
+                format = fmt
             } else if (id == "data" && format != null) {
                 // Some engines stream the file and leave the size at 0 or too large.
-                val len = if (size <= 0 || body + size > all.size) all.size - body else size
+                val remaining = all.size - body
+                val len = if (size <= 0 || size > remaining) remaining else size
                 return WavData(format, all.copyOfRange(body, body + len - len % format.blockAlign))
             }
-            if (size < 0) return null
+            if (size < 0 || size > all.size - body) return null
             pos = body + size + (size and 1)
         }
         return null
