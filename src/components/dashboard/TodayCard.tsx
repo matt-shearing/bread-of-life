@@ -1,14 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { BookOpen, CalendarCheck, Check, HandHeart, Play, Sparkles, Sunrise, Sunset } from "lucide-react";
-import { db } from "@/db";
-import { getPlan, type Plan } from "@/data/plans";
+import { BookOpen, Brain, CalendarCheck, Check, HandHeart, Play, Sparkles, Sunrise, Sunset } from "lucide-react";
+import { db, type MemoryCard, type PlanProgress, type Prayer } from "@/db";
+import { getAnyPlan, type Plan } from "@/data/plans";
 import {
   currentReadingIndex,
   devotionalById,
   getDevotionDay,
   mmdd,
+  type Devotional,
   type DevotionDay,
   type DevotionReading,
 } from "@/data/devotional";
@@ -25,22 +26,134 @@ import { ListenButton } from "@/components/devotional/ListenButton";
 import { PrayThroughButton } from "@/components/prayers/PrayThrough";
 
 /**
- * Today, in one card: the plan reading, prayer and the devotional as three rows you
- * can tick off (UX 10). The plan and devotional ticks are real checkboxes; prayer is
- * ticked once today's reminder prayers have all been prayed for.
+ * Today, in one card: the plan reading, prayer, the devotional — and, when verses
+ * are due, Memory Lane — as rows you can tick off (UX 10). The plan and devotional
+ * ticks are real checkboxes; prayer is ticked once today's reminder prayers have
+ * all been prayed for.
  */
 export function TodayCard() {
+  const navigate = useNavigate();
+  const activePlanId = useUI((s) => s.activePlanId);
+  const devotionalId = useUI((s) => s.devotionalId);
   const date = new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+
+  // Active plan (built-in or custom) + progress.
+  const [plan, setPlan] = useState<Plan | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (activePlanId) {
+      getAnyPlan(activePlanId).then((p) => {
+        if (alive) setPlan(p ?? null);
+      });
+    } else {
+      setPlan(null);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [activePlanId]);
+  const planProg = useLiveQuery(async () => (activePlanId ? await db.plans.get(activePlanId) : undefined), [activePlanId]);
+
+  // Active prayers.
+  const activePrayers = useLiveQuery(() => db.prayers.where("status").equals("active").toArray(), [], []);
+  const prayerList = activePrayers ?? [];
+  const duePrayers = useMemo(() => (activePrayers ?? []).filter(isDueToday), [activePrayers]);
+
+  // Today's devotional.
+  const dev = devotionalById(devotionalId);
+  const devKey = mmdd();
+  const [devDay, setDevDay] = useState<DevotionDay | null>(null);
+  const [devIndex, setDevIndex] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    getDevotionDay(dev, devKey).then((d) => {
+      if (!alive) return;
+      setDevDay(d);
+      setDevIndex(d ? currentReadingIndex(d) : 0);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [dev, devKey]);
+  const devDoneId = devotionDoneId(dev.id, devKey, devIndex);
+  const devDoneRow = useLiveQuery(() => db.devotions.get(devDoneId), [devDoneId]);
+  const devIsDone = !!devDoneRow;
+
+  // Due Memory Lane verses (conditional 4th row).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = window.setInterval(tick, 60_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+  const memoryCards = useLiveQuery(() => db.memory.orderBy("dueAt").toArray(), [], []);
+  const dueMemory = useMemo(() => (memoryCards ?? []).filter((c) => c.dueAt <= now), [memoryCards, now]);
+
+  // Derive plan completion status for today so the header "Start quiet time →"
+  // action knows the exact first unfinished step in the daily rhythm.
+  let planNextDay: number | null = null;
+  if (activePlanId && plan) {
+    const completed = planProg?.completedDays ?? [];
+    const doneSet = new Set(completed);
+    let next = 0;
+    while (next < plan.days.length && doneSet.has(next)) next++;
+    const finished = next >= plan.days.length;
+    const todayKey = localDayKey();
+    const doneToday = Object.entries(planProg?.completedAt ?? {}).some(
+      ([d, at]) => doneSet.has(Number(d)) && localDayKey(at) === todayKey,
+    );
+    if (!finished && !doneToday) planNextDay = next;
+  }
+
+  let firstStepPath: string | null = null;
+  if (activePlanId && planNextDay !== null) {
+    firstStepPath = `/guided/${activePlanId}/${planNextDay}`;
+  } else if (duePrayers.length > 0) {
+    firstStepPath = "/prayers";
+  } else if (devDay && devDay.readings.length > 0 && !devIsDone) {
+    firstStepPath = "/devotional";
+  } else if (dueMemory.length > 0) {
+    firstStepPath = "/memory";
+  }
+
   return (
     <Card className="mb-6 p-5">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3">
-        <h2 className="text-lg font-semibold">Today</h2>
-        <span className="text-sm text-muted-foreground">{date}</span>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <h2 className="text-lg font-semibold">Today</h2>
+          <span className="text-sm text-muted-foreground">{date}</span>
+        </div>
+        {firstStepPath && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => navigate(firstStepPath)}
+            className="-mr-2 text-primary-700 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300"
+          >
+            Start quiet time →
+          </Button>
+        )}
       </div>
       <ul className="divide-y divide-border">
-        <PlanRow />
-        <PrayerRow />
-        <DevotionRow />
+        <PlanRow activePlanId={activePlanId} plan={plan} prog={planProg} />
+        <PrayerRow list={prayerList} due={duePrayers} />
+        <DevotionRow
+          dev={dev}
+          dayKey={devKey}
+          day={devDay}
+          index={devIndex}
+          setIndex={setDevIndex}
+          doneId={devDoneId}
+          isDone={devIsDone}
+        />
+        {dueMemory.length > 0 && <MemoryRow due={dueMemory} />}
       </ul>
     </Card>
   );
@@ -104,17 +217,16 @@ function StatusCircle({ done, label }: { done: boolean; label: string }) {
 
 /* ------------------------------------ plan ------------------------------------ */
 
-function PlanRow() {
+function PlanRow({
+  activePlanId,
+  plan,
+  prog,
+}: {
+  activePlanId: string | null;
+  plan: Plan | null;
+  prog: PlanProgress | undefined;
+}) {
   const navigate = useNavigate();
-  const activePlanId = useUI((s) => s.activePlanId);
-  const [plan, setPlan] = useState<Plan | null>(null);
-
-  useEffect(() => {
-    if (activePlanId) getPlan(activePlanId).then((p) => setPlan(p ?? null));
-    else setPlan(null);
-  }, [activePlanId]);
-
-  const prog = useLiveQuery(async () => (activePlanId ? await db.plans.get(activePlanId) : undefined), [activePlanId]);
 
   if (!activePlanId || !plan) {
     return (
@@ -227,11 +339,8 @@ function PlanRow() {
 
 /* ----------------------------------- prayer ----------------------------------- */
 
-function PrayerRow() {
+function PrayerRow({ list, due }: { list: Prayer[]; due: Prayer[] }) {
   const navigate = useNavigate();
-  const active = useLiveQuery(() => db.prayers.where("status").equals("active").toArray(), [], []);
-  const list = active ?? [];
-  const due = list.filter(isDueToday);
   const reminded = list.filter((p) => p.remind);
   const todayKey = localDayKey();
   const prayedToday = list.some((p) => p.lastPrayedAt && localDayKey(p.lastPrayedAt) === todayKey);
@@ -285,28 +394,28 @@ function PrayerRow() {
 
 /* --------------------------------- devotional --------------------------------- */
 
-function DevotionRow() {
-  const devotionalId = useUI((s) => s.devotionalId);
+function DevotionRow({
+  dev,
+  dayKey,
+  day,
+  index,
+  setIndex,
+  doneId,
+  isDone,
+}: {
+  dev: Devotional;
+  dayKey: string;
+  day: DevotionDay | null;
+  index: number;
+  setIndex: (i: number) => void;
+  doneId: string;
+  isDone: boolean;
+}) {
   const openRef = useOpenRef();
-  const dev = devotionalById(devotionalId);
-  const key = mmdd();
-  const [day, setDay] = useState<DevotionDay | null>(null);
-  const [index, setIndex] = useState(0);
   const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    getDevotionDay(dev, key).then((d) => {
-      setDay(d);
-      setIndex(d ? currentReadingIndex(d) : 0);
-    });
-  }, [dev, key]);
-
-  const doneId = devotionDoneId(dev.id, key, index);
-  const done = useLiveQuery(() => db.devotions.get(doneId), [doneId]);
 
   if (!day || !day.readings.length) return null;
   const reading = day.readings[Math.min(index, day.readings.length - 1)];
-  const isDone = !!done;
   const Icon = reading.label === "Evening" ? Sunset : reading.label === "Morning" ? Sunrise : Sparkles;
   const openVerse = (e: DevotionReading) => {
     if (e.ho && e.chapter) openRef(e.ho, e.chapter, e.verse, { path: "/", label: "Home" });
@@ -327,7 +436,7 @@ function DevotionRow() {
             <Button size="sm" variant={isDone ? "outline" : "primary"} onClick={() => setOpen(true)}>
               <BookOpen size={15} aria-hidden /> Read
             </Button>
-            <ListenButton devotionalId={dev.id} dayKey={key} index={index} reading={reading} quiet />
+            <ListenButton devotionalId={dev.id} dayKey={dayKey} index={index} reading={reading} quiet />
           </>
         }
       >
@@ -350,7 +459,7 @@ function DevotionRow() {
           </DialogTitle>
           <DevotionView
             dev={dev}
-            dayKey={key}
+            dayKey={dayKey}
             day={day}
             index={index}
             setIndex={setIndex}
@@ -358,9 +467,38 @@ function DevotionRow() {
               setOpen(false);
               openVerse(e);
             }}
+            onNavigate={() => setOpen(false)}
           />
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+/* -------------------------------- memory lane --------------------------------- */
+
+function MemoryRow({ due }: { due: MemoryCard[] }) {
+  const navigate = useNavigate();
+  const preview = due
+    .slice(0, 2)
+    .map((c) => c.reference)
+    .join(", ");
+  return (
+    <Row
+      check={<StatusCircle done={false} label={`${due.length} ${due.length === 1 ? "verse" : "verses"} due for review`} />}
+      actions={
+        <Button size="sm" variant="outline" onClick={() => navigate("/memory")}>
+          Review
+        </Button>
+      }
+    >
+      <RowTitle icon={<Brain size={16} />}>
+        {due.length} {due.length === 1 ? "verse" : "verses"} to review
+      </RowTitle>
+      <p className="text-sm text-muted-foreground">
+        Memory Lane · {preview}
+        {due.length > 2 ? ` +${due.length - 2} more` : ""}
+      </p>
+    </Row>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { BookOpen, CalendarCheck, Headphones } from "lucide-react";
+import { BookOpen, CalendarCheck, ChevronUp, Headphones } from "lucide-react";
 import { db, type ReadingLogEntry, type ReadingSource } from "@/db";
 import { loadIndex } from "@/data/bible";
 import { BOOKS, refLabel } from "@/lib/osis";
@@ -17,6 +17,7 @@ import {
   type BookProgress,
 } from "@/lib/readingHistory";
 import { useUI } from "@/store/ui";
+import { useOpenRef } from "@/lib/useOpenRef";
 import { Button, Card } from "@/components/ui";
 import { cn } from "@/lib/cn";
 
@@ -229,8 +230,11 @@ function BooksGrid({
   log: ReadingLogEntry[];
   progress: { ho: string; chapter: number }[];
 }) {
-  const rows = useMemo(() => {
-    if (!books) return null;
+  const openRef = useOpenRef();
+  const [expandedBook, setExpandedBook] = useState<string | null>(null);
+
+  const { rows, readChapters } = useMemo(() => {
+    if (!books) return { rows: null, readChapters: new Map<string, Set<number>>() };
     const counts = new Map(books.map((b) => [b.ho, b.chapters]));
     const meta = BOOKS.filter((b) => counts.has(b.ho)).map((b) => ({
       ho: b.ho,
@@ -238,7 +242,14 @@ function BooksGrid({
       testament: b.testament,
       chapters: counts.get(b.ho)!,
     }));
-    return bookProgress(meta, [...log, ...progress]);
+    const combined = [...log, ...progress];
+    const readMap = new Map<string, Set<number>>();
+    for (const c of combined) {
+      let s = readMap.get(c.ho);
+      if (!s) readMap.set(c.ho, (s = new Set()));
+      s.add(c.chapter);
+    }
+    return { rows: bookProgress(meta, combined), readChapters: readMap };
   }, [books, log, progress]);
 
   const total = rows?.reduce((n, b) => n + b.total, 0) ?? 0;
@@ -264,9 +275,20 @@ function BooksGrid({
                 {t === "OT" ? "Old Testament" : "New Testament"}
               </div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
-                {rows.filter((b) => b.testament === t).map((b) => (
-                  <BookRow key={b.ho} b={b} />
-                ))}
+                {rows
+                  .filter((b) => b.testament === t)
+                  .map((b) => (
+                    <BookRow
+                      key={b.ho}
+                      b={b}
+                      expanded={expandedBook === b.ho}
+                      readSet={readChapters.get(b.ho)}
+                      onToggle={() => setExpandedBook((cur) => (cur === b.ho ? null : b.ho))}
+                      onOpenChapter={(ch) =>
+                        openRef(b.ho, ch, null, { path: "/history", label: "Reading history" })
+                      }
+                    />
+                  ))}
               </div>
             </div>
           ))}
@@ -276,25 +298,107 @@ function BooksGrid({
   );
 }
 
-function BookRow({ b }: { b: BookProgress }) {
+function BookRow({
+  b,
+  expanded,
+  readSet,
+  onToggle,
+  onOpenChapter,
+}: {
+  b: BookProgress;
+  expanded: boolean;
+  readSet?: Set<number>;
+  onToggle: () => void;
+  onOpenChapter: (chapter: number) => void;
+}) {
   const pct = b.total ? (b.read / b.total) * 100 : 0;
   const done = b.read > 0 && b.read === b.total;
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={false}
+        className="-mx-1.5 min-w-0 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-[44px]"
+        title={`${b.name}: ${b.read} of ${b.total} ${b.total === 1 ? "chapter" : "chapters"} — click to view chapters`}
+        data-book={b.ho}
+        data-read={b.read}
+      >
+        <div className="flex items-baseline justify-between gap-2 text-xs">
+          <span className={cn("truncate", b.read ? "text-foreground" : "text-muted-foreground")}>{b.name}</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {b.read}/{b.total}
+          </span>
+        </div>
+        <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-muted">
+          <div
+            className={cn("h-full rounded-full", done ? "bg-primary-600 dark:bg-primary-400" : "bg-primary-400 dark:bg-primary-600")}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </button>
+    );
+  }
+
   return (
     <div
-      className="min-w-0"
-      title={`${b.name}: ${b.read} of ${b.total} ${b.total === 1 ? "chapter" : "chapters"}`}
+      className="col-span-full my-1 rounded-lg border border-primary/25 bg-primary/5 p-3"
       data-book={b.ho}
       data-read={b.read}
     >
-      <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className={cn("truncate", b.read ? "text-foreground" : "text-muted-foreground")}>{b.name}</span>
-        <span className="shrink-0 tabular-nums text-muted-foreground">
-          {b.read}/{b.total}
-        </span>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded
+        className="flex w-full items-center justify-between gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-[44px]"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2 text-sm">
+            <span className="font-semibold text-foreground">{b.name}</span>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {b.read} of {b.total} {b.total === 1 ? "chapter" : "chapters"} read
+            </span>
+          </div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+            <div
+              className={cn("h-full rounded-full", done ? "bg-primary-600 dark:bg-primary-400" : "bg-primary-400 dark:bg-primary-600")}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+        <ChevronUp size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+      </button>
+
+      <div
+        className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(2.25rem,1fr))] gap-1.5 [@media(pointer:coarse)]:grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))]"
+        role="group"
+        aria-label={`${b.name} chapters`}
+      >
+        {Array.from({ length: b.total }, (_, idx) => {
+          const ch = idx + 1;
+          const isRead = readSet?.has(ch) ?? false;
+          return (
+            <button
+              key={ch}
+              type="button"
+              onClick={() => onOpenChapter(ch)}
+              aria-label={`${b.name} ${ch}, ${isRead ? "read" : "unread"}`}
+              className={cn(
+                "flex h-8 items-center justify-center rounded-md border text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11",
+                isRead
+                  ? "border-primary/40 bg-primary/20 font-semibold text-primary-900 hover:bg-primary/30 dark:border-primary/50 dark:bg-primary/25 dark:text-primary-200"
+                  : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground",
+              )}
+            >
+              {ch}
+            </button>
+          );
+        })}
       </div>
-      <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-muted">
-        <div className={cn("h-full rounded-full", done ? "bg-primary-600 dark:bg-primary-400" : "bg-primary-400 dark:bg-primary-600")} style={{ width: `${pct}%` }} />
-      </div>
+      <p className="mt-2 text-[11px] text-muted-foreground">
+        Amber chapters are read · Tap any chapter to open in the reader.
+      </p>
     </div>
   );
 }
