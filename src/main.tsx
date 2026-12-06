@@ -51,6 +51,7 @@ const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"), "SettingsPag
 const CommentaryPage = lazyPage(() => import("@/pages/CommentaryPage"), "CommentaryPage");
 const ReadTodayPage = lazyPage(() => import("@/pages/ReadTodayPage"), "ReadTodayPage");
 const HistoryPage = lazyPage(() => import("@/pages/HistoryPage"), "HistoryPage");
+const ThreadsPage = lazyPage(() => import("@/pages/ThreadsPage"), "ThreadsPage");
 const FaithfulnessPage = lazyPage(() => import("@/pages/FaithfulnessPage"), "FaithfulnessPage");
 
 // HashRouter: works identically under Vite dev and Tauri's file:// asset loading.
@@ -71,6 +72,7 @@ const router = createHashRouter([
       { path: "memory", element: <MemoryLanePage /> },
       { path: "prayers", element: <PrayersPage /> },
       { path: "journal", element: <JournalPage /> },
+      { path: "threads", element: <ThreadsPage /> },
       { path: "settings", element: <SettingsPage /> },
       { path: "history", element: <HistoryPage /> },
     ],
