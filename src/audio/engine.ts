@@ -600,6 +600,9 @@ class TauriDesktopEngine implements AudioEngine {
   private wasLoading = false;
   private endedGeneration = -1;
   private errorGeneration = -1;
+  /** The last track passed to `load()`, retained so Play after a network/load error retries it. */
+  private lastTrack: EngineTrack | null = null;
+  private failed = false;
   private remote: Promise<unknown> | null = null;
 
   constructor(invoke?: Invoke) {
@@ -689,6 +692,7 @@ class TauriDesktopEngine implements AudioEngine {
     }
     if (s.error && s.generation !== this.errorGeneration) {
       this.errorGeneration = s.generation;
+      this.failed = true;
       this.handlers.onLoading?.(false);
       this.handlers.onPause?.();
     }
@@ -704,6 +708,8 @@ class TauriDesktopEngine implements AudioEngine {
     // Rust takes the URL literally, so the "#t=" start hint travels as a seek target —
     // the same split the native mobile engine does.
     const { src, startSec } = splitOffset(track.src);
+    this.lastTrack = track;
+    this.failed = false;
     this.cur = startSec;
     this.dur = 0;
     this.wasPlaying = false;
@@ -712,10 +718,19 @@ class TauriDesktopEngine implements AudioEngine {
     this.listenForMediaKeys();
     this.keepPolling();
     this.run((invoke) =>
-      invoke("desktop_audio_load", { url: src, startSec, title: track.title, artist: track.subtitle }),
+      invoke("desktop_audio_load", { url: src, startSec, title: track.title, artist: track.subtitle }).catch((err) => {
+        this.failed = true;
+        throw err;
+      }),
     );
   }
   play() {
+    if (!this.lastTrack) return;
+    // After a network/load failure Rust has no loaded player; reload the retained track
+    // first (queued ahead of desktop_audio_play on `this.chain`) so Play retries cleanly.
+    if (this.failed) {
+      this.load(this.lastTrack);
+    }
     this.keepPolling();
     this.run((invoke) => invoke("desktop_audio_play"));
   }
@@ -742,6 +757,8 @@ class TauriDesktopEngine implements AudioEngine {
   }
   release() {
     this.stopPolling();
+    this.lastTrack = null;
+    this.failed = false;
     this.cur = 0;
     this.dur = 0;
     this.wasPlaying = false;

@@ -345,6 +345,19 @@ export function reconcileReadingReminders(): Promise<void> {
 
 const READING_SHOWN_KEY = "bol-reading-notified";
 
+/** Can we show a foreground notification right now (native plugin on desktop, Web API in browser)? */
+async function hasForegroundPermission(): Promise<boolean> {
+  if (isTauri) {
+    try {
+      const p = await plugin();
+      return await p.isPermissionGranted();
+    } catch {
+      return false;
+    }
+  }
+  return typeof Notification !== "undefined" && Notification.permission === "granted";
+}
+
 /**
  * Desktop app and browser: the OS cannot hold the schedule, so while the app is open
  * this is checked every minute and shows each of today's reminders once, from its time
@@ -352,7 +365,7 @@ const READING_SHOWN_KEY = "bol-reading-notified";
  */
 export async function maybeNotifyReading(): Promise<void> {
   if (osSchedulesReminders) return;
-  if (!isTauri && (typeof Notification === "undefined" || Notification.permission !== "granted")) return;
+  if (!(await hasForegroundPermission())) return;
   const state = await readingReminderState();
   const today = localDayKey(state.now);
   let shown: string[] = [];
@@ -422,7 +435,8 @@ let memoryNotifiedThisSession = false;
 
 /** Devotional reminder: at/after the set time each day, fire once (desktop app and browser). */
 export async function maybeNotifyDevotion(enabled: boolean, timeHHMM: string): Promise<void> {
-  if (osSchedulesReminders || !enabled || typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  if (osSchedulesReminders || !enabled) return;
+  if (!(await hasForegroundPermission())) return;
   const now = new Date();
   const [hh, mm] = timeHHMM.split(":").map(Number);
   if (now.getHours() * 60 + now.getMinutes() < hh * 60 + mm) return; // not time yet
@@ -441,8 +455,9 @@ export async function maybeNotifyDevotion(enabled: boolean, timeHHMM: string): P
 /** Memory-verse nudge, once/session/day when cards are due (desktop app and browser). */
 export async function maybeNotifyMemory(enabled: boolean): Promise<void> {
   if (osSchedulesReminders || memoryNotifiedThisSession || !enabled) return;
+  if (!(await hasForegroundPermission())) return;
+  if (memoryNotifiedThisSession) return;
   memoryNotifiedThisSession = true;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const todayKey = localDayKey();
   if (localStorage.getItem("bol-memory-notified") === todayKey) return;
   const due = await db.memory.where("dueAt").belowOrEqual(Date.now()).count();
@@ -454,8 +469,9 @@ export async function maybeNotifyMemory(enabled: boolean): Promise<void> {
 /** Due-prayers nudge, once per launch (desktop app and browser). */
 export async function maybeNotifyPrayers(enabled: boolean): Promise<void> {
   if (osSchedulesReminders || prayersNotifiedThisSession || !enabled) return;
+  if (!(await hasForegroundPermission())) return;
+  if (prayersNotifiedThisSession) return;
   prayersNotifiedThisSession = true;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const prayers = await db.prayers.where("status").equals("active").toArray();
   const due = prayers.filter(isDueToday).length;
   if (due > 0) await sendNow("Bread of Life", `You have ${due} prayer${due === 1 ? "" : "s"} to lift up today.`, "/prayers");

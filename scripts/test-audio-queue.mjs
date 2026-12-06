@@ -838,3 +838,73 @@ test("desktop: polling stops while paused and starts again with the next command
     engine.release();
   }
 });
+
+test("desktop: pressing Play after a load/network error retries loading the retained track", async () => {
+  const { rust, engine, seen } = desktop();
+  engine.load({ src: "https://x/ROM/8/audio/david.mp3#t=30", title: "Romans 8", subtitle: "BSB · David" });
+  engine.play();
+  await tick();
+
+  // First load fails with a network error.
+  rust.state = { ...rust.state, loading: false, playing: false, error: "cannot fetch audio: dns error" };
+  seen.length = 0;
+  await engine.poll();
+  assert.ok(seen.some(([e]) => e === "pause"), "error surfaces as pause");
+
+  // User reconnects and presses Play: engine must re-issue desktop_audio_load before desktop_audio_play.
+  rust.calls.length = 0;
+  engine.play();
+  await tick();
+  const loadIdx = rust.calls.findIndex(([c]) => c === "desktop_audio_load");
+  const playIdx = rust.calls.findIndex(([c]) => c === "desktop_audio_play");
+  assert.ok(loadIdx >= 0, `expected retry desktop_audio_load, got ${JSON.stringify(rust.calls)}`);
+  assert.ok(playIdx > loadIdx, "desktop_audio_play follows the retry load");
+  assert.deepEqual(rust.calls[loadIdx][1], {
+    url: "https://x/ROM/8/audio/david.mp3",
+    startSec: 30,
+    title: "Romans 8",
+    artist: "BSB · David",
+  });
+
+  // Once the retry succeeds, a subsequent play() does NOT reload.
+  rust.state = { ...rust.state, loading: false, playing: true, error: null, duration: 200 };
+  await engine.poll();
+  rust.calls.length = 0;
+  engine.pause();
+  engine.play();
+  await tick();
+  assert.equal(rust.calls.filter(([c]) => c === "desktop_audio_load").length, 0, "no reload after healthy pause/play");
+
+  // After release(), a stray play() does not reload the forgotten track or start polling.
+  engine.release();
+  await tick();
+  rust.calls.length = 0;
+  engine.play();
+  await tick();
+  assert.equal(rust.calls.filter(([c]) => c === "desktop_audio_load").length, 0, "release forgets lastTrack");
+  assert.equal(rust.calls.filter(([c]) => c === "desktop_audio_play").length, 0, "release ignores stray play");
+  engine.release();
+});
+
+test("useAudioSelector updates on chapter auto-advance even while playing stays true", async () => {
+  c.playQueue(tracks.slice(0, 3), { startIndex: 0 });
+  await tick();
+  globalThis.__nativeEmit(native.snapshot(0));
+
+  const btn = mount(() =>
+    c.useAudioSelector((s) => {
+      const t = s.queue[s.index];
+      return { playing: s.playing, isThis: !!t && t.ho === "GEN" && t.chapter === 1 };
+    }),
+  );
+  assert.deepEqual(btn.value, { playing: true, isThis: true });
+
+  // Auto-advance from Genesis 1 to Genesis 2 while playing remains true.
+  globalThis.__nativeEmit(native.advance());
+  assert.equal(btn.renders, 1, "re-renders when active chapter moves on");
+  assert.deepEqual(btn.value, { playing: true, isThis: false });
+
+  btn.unsubscribe();
+  c.stop();
+  await tick();
+});
