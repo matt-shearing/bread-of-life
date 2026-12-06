@@ -5,11 +5,16 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Archive,
   ArchiveRestore,
+  ArrowUpDown,
   Bell,
   BellRing,
+  BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   HandHeart,
+  MessageSquarePlus,
   MoreHorizontal,
   NotebookPen,
   Pencil,
@@ -19,7 +24,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { db, type JournalEntry, type Prayer, type PrayerCategory } from "@/db";
+import {
+  db,
+  uid,
+  type JournalEntry,
+  type Prayer,
+  type PrayerCadence,
+  type PrayerCategory,
+  type PrayerUpdate,
+} from "@/db";
 import {
   addCustomPrayerCategory,
   addPrayer,
@@ -52,17 +65,34 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { localDayKey } from "@/lib/day";
+import { collapseOsisRanges } from "@/lib/verseLink";
+import { useOpenRef } from "@/lib/useOpenRef";
+import { useUI } from "@/store/ui";
+import {
+  formatCadenceLabel,
+  normalizeCadence,
+  ordinal,
+  resolveDayOfMonth,
+  resolveDayOfWeek,
+  WEEKDAY_SHORT,
+} from "@/lib/prayerCadence";
+import { VersePicker } from "@/components/bible/VersePicker";
 import { COARSE_H, showUndoToast, useConfirm } from "@/components/confirm";
 import { PrayThroughButton } from "@/components/prayers/PrayThrough";
 import { entryTitle } from "@/components/journal/entryTitle";
 
 type Tab = "active" | "answered" | "archived";
+type SortMode = "newest" | "least-recent";
 
 /** Touch screens get 44px targets; mouse users keep the compact size. */
 const CHIP_TOUCH = "[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:px-3.5";
 
 function prayedToday(p: Prayer) {
   return !!p.lastPrayedAt && localDayKey(p.lastPrayedAt) === localDayKey();
+}
+
+function shortDayMonth(ts: number) {
+  return new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 const BUILTIN_CATEGORIES: { key: string; label: string }[] = [
@@ -101,6 +131,8 @@ const PULL_MAX = 96;
 export function PrayersPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("active");
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<SortMode>("newest");
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Prayer | null>(null);
   const [answering, setAnswering] = useState<Prayer | null>(null);
@@ -133,8 +165,6 @@ export function PrayersPage() {
     if (pullStartY.current == null) return;
     pullStartY.current = null;
     if (pull >= PULL_THRESHOLD && !refreshing) {
-      // Local-only (not signed in): there's nothing to pull, so don't flash a
-      // spinner that does nothing — just release the pull.
       if ((await getSyncStatus()).mode === "off") {
         setPull(0);
         return;
@@ -153,6 +183,7 @@ export function PrayersPage() {
   };
 
   const prayers = useLiveQuery(() => db.prayers.orderBy("createdAt").reverse().toArray(), [], []);
+  const customCategories = useLiveQuery(() => getCustomPrayerCategories(), [], []);
 
   // Deep-link: /prayers?new=1 opens the new-prayer dialog (the Ctrl+K palette's "New prayer").
   useEffect(() => {
@@ -170,6 +201,7 @@ export function PrayersPage() {
     const target = prayers?.find((p) => p.id === focus);
     if (!target) return; // wait until prayers load
     setTab(target.status === "answered" ? "answered" : target.status === "archived" ? "archived" : "active");
+    setCategoryFilter(null);
     setFocusId(focus);
     params.delete("focus");
     setParams(params, { replace: true });
@@ -206,7 +238,48 @@ export function PrayersPage() {
     if (tab === "archived" && prayers && stats.archived === 0) setTab("active");
   }, [tab, prayers, stats.archived]);
 
-  const list = (prayers ?? []).filter((p) => p.status === tab);
+  // Build the scrollable category filter chip options (built-in + custom + any category used on a prayer).
+  const filterCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { key: string; label: string }[] = [];
+    for (const c of BUILTIN_CATEGORIES) {
+      seen.add(c.key);
+      list.push(c);
+    }
+    for (const c of customCategories ?? []) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        list.push({ key: c, label: catLabel(c) });
+      }
+    }
+    for (const p of prayers ?? []) {
+      if (p.category && !seen.has(p.category)) {
+        seen.add(p.category);
+        list.push({ key: p.category, label: catLabel(p.category) });
+      }
+    }
+    return list;
+  }, [customCategories, prayers]);
+
+  const tabPrayers = useMemo(() => (prayers ?? []).filter((p) => p.status === tab), [prayers, tab]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of tabPrayers) {
+      counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [tabPrayers]);
+
+  const list = useMemo(() => {
+    const filtered = categoryFilter ? tabPrayers.filter((p) => p.category === categoryFilter) : tabPrayers;
+    if (sortMode === "least-recent") {
+      return [...filtered].sort(
+        (a, b) => (a.lastPrayedAt ?? 0) - (b.lastPrayedAt ?? 0) || a.createdAt - b.createdAt,
+      );
+    }
+    return [...filtered].sort((a, b) => b.createdAt - a.createdAt);
+  }, [tabPrayers, categoryFilter, sortMode]);
 
   async function onPrayed(p: Prayer) {
     const now = Date.now();
@@ -316,14 +389,14 @@ export function PrayersPage() {
           </div>
         )}
 
-        <PrayThroughButton className="mb-4" />
+        <PrayThroughButton className="mb-4" category={categoryFilter} />
 
         {/* tabs (the panel below is the list; Radix Tabs gives the roles and arrow keys) */}
         <Tabs
           label="Prayer lists"
           value={tab}
           onValueChange={setTab}
-          listClassName="mb-4"
+          listClassName="mb-3"
           tabs={[
             { value: "active" as Tab, label: `Active (${stats.active})`, icon: <HandHeart size={16} className="hidden min-[400px]:block" /> },
             { value: "answered" as Tab, label: `Answered (${stats.answered})`, icon: <Sparkles size={16} className="hidden min-[400px]:block" /> },
@@ -332,38 +405,112 @@ export function PrayersPage() {
               : []),
           ]}
         >
+          {/* Calm scrollable category filter bar + subtle sort control */}
+          {tabPrayers.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center gap-2" data-testid="prayer-filters">
+              <div
+                className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5"
+                role="group"
+                aria-label="Filter prayers by category"
+              >
+                <button
+                  type="button"
+                  aria-pressed={categoryFilter === null}
+                  onClick={() => setCategoryFilter(null)}
+                  className={cn(
+                    "inline-flex min-h-[28px] shrink-0 items-center rounded-full border px-3 py-0.5 text-xs font-medium transition-colors",
+                    CHIP_TOUCH,
+                    categoryFilter === null
+                      ? "border-primary bg-primary/10 text-primary-700 dark:text-primary-300"
+                      : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  All
+                </button>
+                {filterCategories.map((c) => {
+                  const count = categoryCounts.get(c.key) ?? 0;
+                  const selected = categoryFilter === c.key;
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setCategoryFilter(selected ? null : c.key)}
+                      className={cn(
+                        "inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-medium transition-colors",
+                        CHIP_TOUCH,
+                        selected
+                          ? "border-primary bg-primary/10 text-primary-700 dark:text-primary-300"
+                          : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {c.label}
+                      {count > 0 && <span className="opacity-65">({count})</span>}
+                    </button>
+                  );
+                })}
+              </div>
 
-        {tab === "answered" && stats.answered > 0 && (
-          <button
-            onClick={() => navigate("/faithfulness")}
-            className="mb-4 flex w-full items-center gap-2 rounded-lg border border-success/30 bg-success/5 px-4 py-2.5 text-sm font-medium text-success hover:bg-success/10"
-          >
-            <Sparkles size={16} />
-            Faithfulness review — look back over how God has answered
-            <span className="ml-auto shrink-0 text-xs opacity-70">Open →</span>
-          </button>
-        )}
+              {tabPrayers.length > 1 && (
+                <label className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <ArrowUpDown size={13} className="shrink-0" />
+                  <select
+                    aria-label="Sort prayers"
+                    data-testid="prayer-sort"
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as SortMode)}
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground [@media(pointer:coarse)]:h-11"
+                  >
+                    <option value="newest">Newest</option>
+                    <option value="least-recent">Least recently prayed</option>
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
 
-        {list.length === 0 ? (
-          <EmptyState tab={tab} onAdd={() => setAdding(true)} />
-        ) : (
-          <div className="space-y-3">
-            {list.map((p) => (
-              <PrayerCard
-                key={p.id}
-                p={p}
-                focused={focusId === p.id}
-                onPrayed={() => void onPrayed(p)}
-                onAnswer={() => setAnswering(p)}
-                onReopen={() => void onReopen(p)}
-                onArchive={() => void onArchive(p)}
-                onRestore={() => void onRestore(p)}
-                onEdit={() => setEditing(p)}
-                onDelete={() => void onDelete(p)}
-              />
-            ))}
-          </div>
-        )}
+          {tab === "answered" && stats.answered > 0 && (
+            <button
+              onClick={() => navigate("/faithfulness")}
+              className="mb-4 flex w-full items-center gap-2 rounded-lg border border-success/30 bg-success/5 px-4 py-2.5 text-sm font-medium text-success hover:bg-success/10"
+            >
+              <Sparkles size={16} />
+              Faithfulness review &amp; Keepsake Book — look back over how God has answered
+              <span className="ml-auto shrink-0 text-xs opacity-70">Open →</span>
+            </button>
+          )}
+
+          {list.length === 0 ? (
+            categoryFilter && tabPrayers.length > 0 ? (
+              <Card className="flex flex-col items-center gap-3 p-8 text-center">
+                <p className="text-sm text-muted-foreground">
+                  No {tab} prayers in <strong>{catLabel(categoryFilter)}</strong>.
+                </p>
+                <Button variant="outline" size="sm" onClick={() => setCategoryFilter(null)}>
+                  Show all categories
+                </Button>
+              </Card>
+            ) : (
+              <EmptyState tab={tab} onAdd={() => setAdding(true)} />
+            )
+          ) : (
+            <div className="space-y-3">
+              {list.map((p) => (
+                <PrayerCard
+                  key={p.id}
+                  p={p}
+                  focused={focusId === p.id}
+                  onPrayed={() => void onPrayed(p)}
+                  onAnswer={() => setAnswering(p)}
+                  onReopen={() => void onReopen(p)}
+                  onArchive={() => void onArchive(p)}
+                  onRestore={() => void onRestore(p)}
+                  onEdit={() => setEditing(p)}
+                  onDelete={() => void onDelete(p)}
+                />
+              ))}
+            </div>
+          )}
         </Tabs>
       </div>
 
@@ -406,11 +553,19 @@ function PrayerCard({
   onDelete: () => void;
 }) {
   const navigate = useNavigate();
+  const openRef = useOpenRef();
+  const selectVerse = useUI((s) => s.selectVerse);
   const [linking, setLinking] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [addingUpdate, setAddingUpdate] = useState(false);
+  const [updateText, setUpdateText] = useState("");
+  const [savingUpdate, setSavingUpdate] = useState(false);
+
   const answered = p.status === "answered";
   const archived = p.status === "archived";
   const active = p.status === "active";
   const doneToday = active && prayedToday(p);
+
   const linkedJournals = useLiveQuery(
     () =>
       p.linkedJournalIds?.length
@@ -419,6 +574,44 @@ function PrayerCard({
     [p.linkedJournalIds?.join(",")],
     [] as JournalEntry[],
   );
+
+  const collapsedVerses = useMemo(() => collapseOsisRanges(p.linkedOsis), [p.linkedOsis]);
+  const updates = useMemo(
+    () => [...(p.updates ?? [])].sort((a, b) => a.at - b.at),
+    [p.updates],
+  );
+  const latestUpdate = updates[updates.length - 1];
+  const cadenceLabel = formatCadenceLabel(p);
+
+  async function saveUpdate() {
+    const trimmed = updateText.trim();
+    if (!trimmed || savingUpdate) return;
+    setSavingUpdate(true);
+    try {
+      const prev = p.updates ?? [];
+      const next: PrayerUpdate[] = [...prev, { id: uid(), at: Date.now(), text: trimmed }];
+      await updatePrayer(p.id, { updates: next });
+      setUpdateText("");
+      setAddingUpdate(false);
+      setUpdatesOpen(true);
+      showUndoToast({
+        message: "Update added",
+        onUndo: () => updatePrayer(p.id, { updates: prev }),
+      });
+    } finally {
+      setSavingUpdate(false);
+    }
+  }
+
+  async function removeUpdate(updateId: string) {
+    const prev = p.updates ?? [];
+    const next = prev.filter((u) => u.id !== updateId);
+    await updatePrayer(p.id, { updates: next });
+    showUndoToast({
+      message: "Update removed",
+      onUndo: () => updatePrayer(p.id, { updates: prev }),
+    });
+  }
 
   return (
     <Card
@@ -436,15 +629,24 @@ function PrayerCard({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="min-w-0 break-words font-semibold">{p.title}</h3>
             <Badge className={cn("bg-transparent", catColor(p.category))}>{catLabel(p.category)}</Badge>
+            {active && p.remind && p.cadence && p.cadence !== "daily" && (
+              <Badge className="border-primary/25 bg-primary/5 text-primary-700 dark:text-primary-300">
+                {cadenceLabel}
+              </Badge>
+            )}
           </div>
         </div>
         {active && (
           <button
             type="button"
             onClick={() => toggleRemind(p.id, !p.remind)}
-            aria-label={p.remind ? `Daily reminder on for ${p.title}. Turn off` : `Remind me daily about ${p.title}`}
+            aria-label={
+              p.remind
+                ? `${cadenceLabel || "Daily"} reminder on for ${p.title}. Turn off`
+                : `Remind me daily about ${p.title}`
+            }
             aria-pressed={!!p.remind}
-            title={p.remind ? "Daily reminder on" : "Remind me daily"}
+            title={p.remind ? `${cadenceLabel || "Daily"} reminder on` : "Remind me daily"}
             className="-my-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
           >
             {p.remind ? (
@@ -466,6 +668,116 @@ function PrayerCard({
 
       {p.body && <p className="mt-1 whitespace-pre-line break-words text-sm text-muted-foreground">{p.body}</p>}
 
+      {/* Clickable linked scripture verses */}
+      {collapsedVerses.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="prayer-linked-verses">
+          {collapsedVerses.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => {
+                if (!chip.ho || !chip.chapter) return;
+                if (chip.verseStart) selectVerse(chip.verseStart);
+                openRef(chip.ho, chip.chapter, chip.verseStart ?? null, {
+                  path: "/prayers",
+                  label: "prayers",
+                });
+              }}
+              className={cn(
+                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/35 bg-primary/5 px-2.5 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary/15 dark:text-primary-300",
+                CHIP_TOUCH,
+              )}
+            >
+              <BookOpen size={11} className="shrink-0" />
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Dated updates disclosure + quick inline composer */}
+      {(updates.length > 0 || addingUpdate) && (
+        <div className="mt-3 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+          {updates.length > 0 && (
+            <button
+              type="button"
+              data-testid="prayer-updates-toggle"
+              aria-expanded={updatesOpen}
+              onClick={() => setUpdatesOpen((o) => !o)}
+              className="flex min-h-[28px] w-full items-center gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground [@media(pointer:coarse)]:min-h-[40px]"
+            >
+              {updatesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span className="font-medium text-foreground/80">
+                {updates.length} {updates.length === 1 ? "update" : "updates"}
+              </span>
+              {latestUpdate && <span>· last {shortDayMonth(latestUpdate.at)}</span>}
+            </button>
+          )}
+          {updatesOpen && updates.length > 0 && (
+            <ol className="mt-2 space-y-2 border-l-2 border-primary/25 pl-3" data-testid="prayer-updates-list">
+              {updates.map((u) => (
+                <li key={u.id} className="group flex items-start gap-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <span className="mr-1.5 font-semibold text-primary-700 dark:text-primary-400">
+                      {shortDayMonth(u.at)}
+                    </span>
+                    <span className="whitespace-pre-line break-words text-foreground/90">{u.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Remove update"
+                    onClick={() => void removeUpdate(u.id)}
+                    className="shrink-0 rounded p-0.5 text-muted-foreground opacity-50 hover:bg-accent hover:text-destructive hover:opacity-100"
+                  >
+                    <X size={12} />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {addingUpdate && (
+            <div className={cn("space-y-2", updates.length > 0 && "mt-2 border-t border-border/60 pt-2")}>
+              <Textarea
+                autoFocus
+                rows={2}
+                value={updateText}
+                onChange={(e) => setUpdateText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void saveUpdate();
+                  }
+                }}
+                placeholder="Write a brief dated update…"
+                aria-label="Prayer update"
+                className="text-sm"
+              />
+              <div className="flex justify-end gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setAddingUpdate(false);
+                    setUpdateText("");
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!updateText.trim() || savingUpdate}
+                  onClick={() => void saveUpdate()}
+                >
+                  Save update
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {answered ? (
         <div className="mt-3 rounded-md border border-success/30 bg-success/10 p-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-success">
@@ -481,7 +793,7 @@ function PrayerCard({
         </div>
       )}
 
-      {/* journal cross-references */}
+      {/* journal cross-references & quiet add-update trigger */}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         {(linkedJournals ?? []).map((j: JournalEntry) => (
           <button
@@ -498,16 +810,31 @@ function PrayerCard({
           </button>
         ))}
         {!archived && (
-          <button
-            type="button"
-            onClick={() => setLinking(true)}
-            className={cn(
-              "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent",
-              CHIP_TOUCH,
+          <>
+            <button
+              type="button"
+              onClick={() => setLinking(true)}
+              className={cn(
+                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent",
+                CHIP_TOUCH,
+              )}
+            >
+              <Plus size={11} /> Link a journal entry
+            </button>
+            {!addingUpdate && (
+              <button
+                type="button"
+                data-testid="add-prayer-update-btn"
+                onClick={() => setAddingUpdate(true)}
+                className={cn(
+                  "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent",
+                  CHIP_TOUCH,
+                )}
+              >
+                <MessageSquarePlus size={11} /> Add update
+              </button>
             )}
-          >
-            <Plus size={11} /> Link a journal entry
-          </button>
+          </>
         )}
       </div>
 
@@ -698,13 +1025,29 @@ function EmptyState({ tab, onAdd }: { tab: Tab; onAdd: () => void }) {
   );
 }
 
+const CADENCE_OPTIONS: { value: PrayerCadence; label: string }[] = [
+  { value: "daily", label: "Daily" },
+  { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
+];
+
 /** New prayer, or edit an existing one when `prayer` is given. */
 function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => void }) {
   const editing = !!prayer;
+  const now = Date.now();
   const [title, setTitle] = useState(prayer?.title ?? "");
   const [body, setBody] = useState(prayer?.body ?? "");
   const [category, setCategory] = useState<PrayerCategory>(prayer?.category ?? "personal");
   const [remind, setRemind] = useState(prayer?.remind ?? false);
+  const [cadence, setCadence] = useState<PrayerCadence>(() => normalizeCadence(prayer?.cadence));
+  const [dayOfWeek, setDayOfWeek] = useState<number>(() =>
+    resolveDayOfWeek(prayer?.dayOfWeek, prayer?.createdAt ?? now),
+  );
+  const [dayOfMonth, setDayOfMonth] = useState<number>(() =>
+    resolveDayOfMonth(prayer?.dayOfMonth, prayer?.createdAt ?? now),
+  );
+  const [linkedOsis, setLinkedOsis] = useState<string[]>(prayer?.linkedOsis ?? []);
+  const [pickingVerses, setPickingVerses] = useState(false);
   const [answerNote, setAnswerNote] = useState(prayer?.answerNote ?? "");
   const [saving, setSaving] = useState(false);
   const titleId = useId();
@@ -724,9 +1067,22 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
     categories.push({ key: category, label: catLabel(category), custom: false });
   }
 
+  const collapsedVerses = useMemo(() => collapseOsisRanges(linkedOsis), [linkedOsis]);
+
   async function submit() {
     if (!title.trim() || saving) return;
     setSaving(true);
+    const cadencePatch: Partial<Prayer> = remind
+      ? {
+          cadence,
+          dayOfWeek: cadence === "weekly" ? dayOfWeek : undefined,
+          dayOfMonth: cadence === "monthly" ? dayOfMonth : undefined,
+        }
+      : {
+          cadence: undefined,
+          dayOfWeek: undefined,
+          dayOfMonth: undefined,
+        };
     try {
       if (prayer) {
         await updatePrayer(prayer.id, {
@@ -734,11 +1090,16 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
           body: body.trim(),
           category,
           remind,
+          linkedOsis,
+          ...cadencePatch,
           ...(prayer.status === "answered" ? { answerNote: answerNote.trim() || null } : {}),
         });
         showUndoToast({ message: "Prayer updated" });
       } else {
-        await addPrayer({ title, body, category, remind });
+        const id = await addPrayer({ title, body, category, remind, linkedOsis });
+        if (remind && cadence !== "daily") {
+          await updatePrayer(id, cadencePatch);
+        }
       }
       onClose();
     } finally {
@@ -765,10 +1126,10 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent className="max-h-[92dvh] overflow-y-auto">
         <DialogTitle>{editing ? "Edit prayer" : "New prayer"}</DialogTitle>
         <DialogDescription>
-          {editing ? "Change the wording, category or reminder." : "What would you like to bring before God?"}
+          {editing ? "Change the wording, verses, category or reminder." : "What would you like to bring before God?"}
         </DialogDescription>
         <div className="grid gap-1.5">
           <label htmlFor={titleId} className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -799,6 +1160,50 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
             <Textarea id={noteId} value={answerNote} onChange={(e) => setAnswerNote(e.target.value)} rows={3} />
           </div>
         )}
+
+        {/* Linked scripture promises */}
+        <div>
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Scripture promises
+            </span>
+            <button
+              type="button"
+              data-testid="prayer-attach-verses-btn"
+              onClick={() => setPickingVerses(true)}
+              className={cn(
+                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/35 bg-primary/5 px-2.5 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary/15 dark:text-primary-300",
+                CHIP_TOUCH,
+              )}
+            >
+              <BookOpen size={12} /> Attach verses
+            </button>
+          </div>
+          {collapsedVerses.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {collapsedVerses.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  aria-label={`Remove ${chip.label}`}
+                  onClick={() => {
+                    const drop = new Set(chip.osisList);
+                    setLinkedOsis((prev) => prev.filter((x) => !drop.has(x)));
+                  }}
+                  className={cn(
+                    "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-2.5 py-0.5 text-xs text-primary-700 hover:bg-primary/10 dark:text-primary-300",
+                    CHIP_TOUCH,
+                  )}
+                >
+                  {chip.label}
+                  <X size={11} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Category */}
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Category">
           {categories.map((c) => (
             <button
@@ -809,7 +1214,9 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
               className={cn(
                 "group inline-flex min-h-[28px] items-center gap-1 rounded-full border px-3 py-1 text-xs",
                 CHIP_TOUCH,
-                category === c.key ? "border-primary bg-primary/10 text-primary-700 dark:text-primary-300" : "border-border text-muted-foreground",
+                category === c.key
+                  ? "border-primary bg-primary/10 text-primary-700 dark:text-primary-300"
+                  : "border-border text-muted-foreground",
               )}
             >
               {c.label}
@@ -866,20 +1273,96 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
             </button>
           )}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={remind}
-          onClick={() => setRemind((r) => !r)}
-          className="flex min-h-[36px] items-center gap-2 text-left text-sm text-muted-foreground [@media(pointer:coarse)]:min-h-[44px]"
-        >
-          {remind ? (
-            <BellRing size={16} className="text-primary-700 dark:text-primary-400" />
-          ) : (
-            <Bell size={16} />
+
+        {/* Humane reminder cadence */}
+        <div className="space-y-2.5 rounded-lg border border-border/70 bg-background/50 p-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={remind}
+            onClick={() => setRemind((r) => !r)}
+            className="flex min-h-[36px] w-full items-center gap-2 text-left text-sm text-foreground [@media(pointer:coarse)]:min-h-[44px]"
+          >
+            {remind ? (
+              <BellRing size={16} className="shrink-0 text-primary-700 dark:text-primary-400" />
+            ) : (
+              <Bell size={16} className="shrink-0 text-muted-foreground" />
+            )}
+            <span className="flex-1">Remind me until answered</span>
+            <span className="text-xs text-muted-foreground">{remind ? "On" : "Off"}</span>
+          </button>
+
+          {remind && (
+            <div className="space-y-2.5 border-t border-border/60 pt-2.5" data-testid="prayer-cadence-picker">
+              <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Reminder cadence">
+                {CADENCE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={cadence === opt.value}
+                    onClick={() => setCadence(opt.value)}
+                    className={cn(
+                      "inline-flex min-h-[30px] items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                      CHIP_TOUCH,
+                      cadence === opt.value
+                        ? "border-primary bg-primary/15 text-primary-700 dark:text-primary-300"
+                        : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {cadence === "weekly" && (
+                <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Day of week">
+                  {WEEKDAY_SHORT.map((lbl, idx) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      role="radio"
+                      aria-checked={dayOfWeek === idx}
+                      onClick={() => setDayOfWeek(idx)}
+                      className={cn(
+                        "inline-flex min-h-[32px] min-w-[2.5rem] items-center justify-center rounded-md border px-2 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-[44px]",
+                        dayOfWeek === idx
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {cadence === "monthly" && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <label className="inline-flex items-center gap-2">
+                    <span>Every month on the</span>
+                    <select
+                      aria-label="Day of month"
+                      value={dayOfMonth}
+                      onChange={(e) => setDayOfMonth(Number(e.target.value))}
+                      className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground [@media(pointer:coarse)]:h-11"
+                    >
+                      {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                        <option key={d} value={d}>
+                          {ordinal(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {dayOfMonth >= 29 && (
+                    <span className="text-[11px]">Uses the last day in shorter months.</span>
+                  )}
+                </div>
+              )}
+            </div>
           )}
-          Remind me daily until answered
-        </button>
+        </div>
+
         <div className="flex justify-end gap-2">
           <Button variant="ghost" className={COARSE_H} onClick={onClose}>
             Cancel
@@ -889,6 +1372,18 @@ function PrayerDialog({ prayer, onClose }: { prayer?: Prayer; onClose: () => voi
           </Button>
         </div>
       </DialogContent>
+
+      {pickingVerses && (
+        <VersePicker
+          mode="tag"
+          initial={linkedOsis}
+          onConfirm={(osis) => {
+            setLinkedOsis(osis);
+            setPickingVerses(false);
+          }}
+          onClose={() => setPickingVerses(false)}
+        />
+      )}
     </Dialog>
   );
 }
