@@ -1,9 +1,28 @@
-import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { BookMarked, HandHeart, Languages, Link2, Notebook, NotebookPen, X } from "lucide-react";
+import {
+  BookMarked,
+  CheckCircle2,
+  HandHeart,
+  Languages,
+  Link2,
+  Notebook,
+  NotebookPen,
+  Pencil,
+  StickyNote,
+  X,
+} from "lucide-react";
 import { useUI } from "@/store/ui";
 import { db } from "@/db";
+import { saveNote } from "@/db/repos";
 import { bookByHo, parseOsis, refLabel } from "@/lib/osis";
 import { getChapterFor, verses } from "@/data/bible";
 import { htmlToText } from "@/lib/htmlToText";
@@ -18,6 +37,7 @@ import {
   type StrongToken,
   type XrefEntry,
 } from "@/data/study";
+import { Button, Textarea } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { useRailLayout } from "@/lib/layout";
 import { useOpenRef } from "@/lib/useOpenRef";
@@ -27,10 +47,35 @@ const RAIL_TABS: { id: RailTab; label: string; icon: typeof BookMarked }[] = [
   { id: "commentary", label: "Commentary", icon: BookMarked },
   { id: "xref", label: "Cross-refs", icon: Link2 },
   { id: "strongs", label: "Strong's", icon: Languages },
-  { id: "references", label: "References", icon: Notebook },
+  { id: "references", label: "Mine", icon: Notebook },
 ];
 /** Below this rail width only the active tab keeps its label; the others show an icon. */
 const ALL_LABELS_MIN_PX = 460;
+
+/** Live count of the user's own notes, journal entries, and prayers linked to the current chapter. */
+function useChapterMineCount(ho: string, chapter: number): number {
+  const order = bookByHo(ho)?.order ?? 0;
+  const start = order * 1_000_000 + chapter * 1_000;
+  const end = start + 999;
+
+  return (
+    useLiveQuery(async () => {
+      const [notesCount, journal, prayers] = await Promise.all([
+        db.notes.where("bbcccvvv").between(start, end, true, true).count(),
+        db.journal.toArray(),
+        db.prayers.toArray(),
+      ]);
+      const inChapter = (osis: string) => {
+        const p = parseOsis(osis);
+        return p != null && p.ho === ho && p.chapter === chapter;
+      };
+      let total = notesCount;
+      for (const j of journal) if (j.linkedOsis.some(inChapter)) total += 1;
+      for (const p of prayers) if (p.linkedOsis.some(inChapter)) total += 1;
+      return total;
+    }, [ho, chapter, start, end]) ?? 0
+  );
+}
 
 /**
  * The study rail. Its size and placement come from `useRailLayout` (src/lib/layout.ts),
@@ -41,9 +86,10 @@ const ALL_LABELS_MIN_PX = 460;
  * The parent must be `relative` and pad its reading column by `reserve`.
  */
 export function StudyRail() {
-  const { railTab, setRailTab, setRailOpen } = useUI();
+  const { ho, chapter, railTab, setRailTab, setRailOpen } = useUI();
   const { mode, width } = useRailLayout();
   const allLabels = width >= ALL_LABELS_MIN_PX;
+  const mineCount = useChapterMineCount(ho, chapter);
 
   // Escape closes the floating panel/sheet (the docked rail stays put on desktop,
   // where Esc also clears a verse range in the reader).
@@ -76,12 +122,14 @@ export function StudyRail() {
           {RAIL_TABS.map((t) => {
             const Icon = t.icon;
             const active = railTab === t.id;
+            const badge = t.id === "references" && mineCount > 0 ? mineCount : undefined;
             return (
               <TabButton
                 key={t.id}
                 active={active}
                 showLabel={allLabels || active}
                 label={t.label}
+                badge={badge}
                 onClick={() => setRailTab(t.id)}
                 icon={<Icon size={16} />}
               />
@@ -102,7 +150,7 @@ export function StudyRail() {
         {railTab === "commentary" && <CommentaryPanel />}
         {railTab === "xref" && <XrefPanel />}
         {railTab === "strongs" && <StrongsPanel />}
-        {railTab === "references" && <ReferencesPanel />}
+        {railTab === "references" && <MinePanel />}
       </div>
     </aside>
   );
@@ -116,20 +164,33 @@ export function StudyRail() {
  */
 function ResizeHandle() {
   const setRailWidth = useUI((s) => s.setRailWidth);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
 
   function onPointerDown(e: ReactPointerEvent) {
     e.preventDefault();
+    cleanupRef.current?.();
     const move = (ev: PointerEvent) => setRailWidth(window.innerWidth - ev.clientX);
-    const up = () => {
+    const finish = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      if (cleanupRef.current === finish) cleanupRef.current = null;
     };
+    cleanupRef.current = finish;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
   }
 
   return (
@@ -151,12 +212,14 @@ function TabButton({
   active,
   showLabel,
   label,
+  badge,
   onClick,
   icon,
 }: {
   active: boolean;
   showLabel: boolean;
   label: string;
+  badge?: number;
   onClick: () => void;
   icon: ReactNode;
 }) {
@@ -164,17 +227,30 @@ function TabButton({
     <button
       role="tab"
       aria-selected={active}
-      aria-label={label}
-      title={showLabel ? undefined : label}
+      aria-label={badge ? `${label} (${badge})` : label}
+      title={showLabel ? undefined : badge ? `${label} (${badge})` : label}
       onClick={onClick}
       className={cn(
-        "flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "relative flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         showLabel ? "flex-auto" : "flex-none",
         active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
       )}
     >
-      {icon}
+      <span className="relative inline-flex items-center">
+        {icon}
+        {!showLabel && badge != null && (
+          <span
+            aria-hidden
+            className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-primary ring-2 ring-card"
+          />
+        )}
+      </span>
       {showLabel && <span>{label}</span>}
+      {showLabel && badge != null && (
+        <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold tabular-nums text-primary-700 dark:text-primary-300">
+          {badge}
+        </span>
+      )}
     </button>
   );
 }
@@ -182,7 +258,7 @@ function TabButton({
 /* -------------------------------- Commentary -------------------------------- */
 
 function CommentaryPanel() {
-  const { ho, chapter } = useUI();
+  const { ho, chapter, selectedVerse } = useUI();
   const openXref = useOpenXref();
   const sources = useCommentarySources();
   return (
@@ -191,7 +267,14 @@ function CommentaryPanel() {
         <CommentarySourceSelect sources={sources} hideLabel />
       </div>
       <div className="px-4 py-3 text-sm leading-relaxed">
-        <CommentaryView ho={ho} chapter={chapter} sources={sources} onOpenRef={openXref} compact />
+        <CommentaryView
+          ho={ho}
+          chapter={chapter}
+          sources={sources}
+          onOpenRef={openXref}
+          selectedVerse={selectedVerse}
+          compact
+        />
       </div>
     </div>
   );
@@ -297,31 +380,79 @@ function XrefRow({ osis, onOpen }: { osis: string; onOpen: XrefOpener }) {
   );
 }
 
-/* -------------------------------- References -------------------------------- */
+/* ---------------------------------- Mine ---------------------------------- */
 
-/** Journal entries and prayers whose linkedOsis fall in the current chapter. If a
- *  verse is selected, exact-verse matches float to the top. Tappable → the entry. */
-function ReferencesPanel() {
-  const { ho, chapter, selectedVerse } = useUI();
-  const navigate = useNavigate();
-  const journal = useLiveQuery(() => db.journal.toArray(), [], []);
-  const prayers = useLiveQuery(() => db.prayers.toArray(), [], []);
-
-  const refs = useMemo(() => {
-    type Ref = {
+type MineItem =
+  | {
       key: string;
-      kind: "journal" | "prayer";
+      kind: "note";
+      verse: number;
+      body: string;
+      exact: boolean;
+    }
+  | {
+      key: string;
+      kind: "journal";
       id: string;
       title: string;
       snippet: string;
       osis: string[];
       exact: boolean;
+    }
+  | {
+      key: string;
+      kind: "prayer";
+      id: string;
+      title: string;
+      snippet: string;
+      answered: boolean;
+      answerNote: string | null;
+      osis: string[];
+      exact: boolean;
     };
+
+/** Unified personal margin view for the current chapter: verse notes, journal
+ *  entries, and prayers (with answered prayers celebrated in emerald). Exact
+ *  matches for `selectedVerse` float to the top. */
+function MinePanel() {
+  const { ho, chapter, selectedVerse, goTo, selectVerse } = useUI();
+  const navigate = useNavigate();
+  const order = bookByHo(ho)?.order ?? 0;
+  const start = order * 1_000_000 + chapter * 1_000;
+  const end = start + 999;
+
+  const notes = useLiveQuery(
+    () => db.notes.where("bbcccvvv").between(start, end, true, true).sortBy("bbcccvvv"),
+    [start, end],
+    [],
+  );
+  const journal = useLiveQuery(() => db.journal.toArray(), [], []);
+  const prayers = useLiveQuery(() => db.prayers.toArray(), [], []);
+  const [editingVerse, setEditingVerse] = useState<number | null>(null);
+  const [draftNote, setDraftNote] = useState("");
+
+  useEffect(() => {
+    setEditingVerse(null);
+  }, [ho, chapter]);
+
+  const items = useMemo<MineItem[]>(() => {
     const inChapter = (osis: string) => {
       const p = parseOsis(osis);
       return p != null && p.ho === ho && p.chapter === chapter;
     };
-    const out: Ref[] = [];
+    const out: MineItem[] = [];
+
+    for (const n of notes ?? []) {
+      const v = n.bbcccvvv - start;
+      if (v <= 0) continue;
+      out.push({
+        key: `n:${n.id}`,
+        kind: "note",
+        verse: v,
+        body: n.body,
+        exact: selectedVerse != null && v === selectedVerse,
+      });
+    }
     for (const j of journal ?? []) {
       const hits = j.linkedOsis.filter(inChapter);
       if (!hits.length) continue;
@@ -344,52 +475,172 @@ function ReferencesPanel() {
         id: p.id,
         title: p.title,
         snippet: p.body.slice(0, 140),
+        answered: p.status === "answered",
+        answerNote: p.answerNote,
         osis: hits,
         exact: selectedVerse != null && hits.some((o) => parseOsis(o)?.verse === selectedVerse),
       });
     }
     return out.sort((a, b) => Number(b.exact) - Number(a.exact));
-  }, [journal, prayers, ho, chapter, selectedVerse]);
+  }, [notes, journal, prayers, ho, chapter, start, selectedVerse]);
 
   return (
     <div className="px-4 py-3">
       <div className="mb-3 text-sm">
-        Your references in <span className="font-semibold">{refLabel(ho, chapter)}</span>
+        Yours in <span className="font-semibold">{refLabel(ho, chapter)}</span>
       </div>
-      {refs.length === 0 ? (
+      {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No journal entries or prayers link to this chapter yet. Tag a verse from the journal editor,
-          or use the Journal / Pray actions on a verse.
+          No notes, journal entries, or prayers for this chapter yet. Tap any verse to add a margin
+          note, start a reflection, or pray over it.
         </p>
       ) : (
-        <div className="space-y-1.5">
-          {refs.map((r) => (
-            <button
-              key={r.key}
-              onClick={() =>
-                navigate(r.kind === "journal" ? `/journal?open=${r.id}` : `/prayers?focus=${r.id}`)
-              }
-              className={cn(
-                "block w-full rounded-md border p-2.5 text-left hover:bg-accent/40",
-                r.exact ? "border-primary/50" : "border-border hover:border-primary/40",
-              )}
-            >
-              <div className="flex items-center gap-1.5">
-                {r.kind === "journal" ? (
-                  <NotebookPen size={13} className="shrink-0 text-primary-700 dark:text-primary-400" />
-                ) : (
-                  <HandHeart size={13} className="shrink-0 text-rose-500" />
+        <div className="space-y-2">
+          {items.map((item) => {
+            if (item.kind === "note") {
+              const editing = editingVerse === item.verse;
+              return (
+                <div
+                  key={item.key}
+                  className={cn(
+                    "rounded-md border p-2.5 transition-colors",
+                    item.exact ? "border-primary/50 bg-primary/5" : "border-border",
+                  )}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectVerse(item.verse);
+                        goTo(ho, chapter, item.verse);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-primary-700 dark:hover:text-primary-300"
+                    >
+                      <StickyNote size={13} className="shrink-0 text-primary-600 dark:text-primary-400" />
+                      <span className="text-xs font-semibold uppercase tracking-wide text-primary-700 dark:text-primary-400">
+                        Verse {item.verse}
+                      </span>
+                    </button>
+                    {!editing && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingVerse(item.verse);
+                          setDraftNote(item.body);
+                        }}
+                        aria-label={`Edit note on verse ${item.verse}`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                  </div>
+                  {editing ? (
+                    <div className="mt-2 space-y-2">
+                      <Textarea
+                        aria-label={`Note on verse ${item.verse}`}
+                        rows={3}
+                        value={draftNote}
+                        onChange={(e) => setDraftNote(e.target.value)}
+                        autoFocus
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <Button size="sm" variant="ghost" onClick={() => setEditingVerse(null)}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            await saveNote(ho, chapter, item.verse, draftNote);
+                            setEditingVerse(null);
+                          }}
+                        >
+                          Save
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-foreground/90">
+                      {item.body}
+                    </p>
+                  )}
+                </div>
+              );
+            }
+
+            if (item.kind === "prayer") {
+              const verseNums = item.osis
+                .map((o) => parseOsis(o)?.verse)
+                .filter(Boolean)
+                .join(", ");
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => navigate(`/prayers?focus=${item.id}`)}
+                  className={cn(
+                    "block w-full rounded-md border p-2.5 text-left transition-colors",
+                    item.answered
+                      ? "border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-500/60 hover:bg-emerald-500/10"
+                      : item.exact
+                        ? "border-primary/50 hover:bg-accent/40"
+                        : "border-border hover:border-primary/40 hover:bg-accent/40",
+                  )}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <HandHeart
+                      size={13}
+                      className={cn(
+                        "shrink-0",
+                        item.answered ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.title}</span>
+                    {item.answered && (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 size={10} /> Answered
+                      </span>
+                    )}
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {verseNums ? `v.${verseNums}` : "ch."}
+                    </span>
+                  </div>
+                  {item.answered && item.answerNote ? (
+                    <div className="mt-1 line-clamp-2 text-[13px] text-emerald-800 dark:text-emerald-200/90">
+                      {item.answerNote}
+                    </div>
+                  ) : item.snippet ? (
+                    <div className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">{item.snippet}</div>
+                  ) : null}
+                </button>
+              );
+            }
+
+            const verseNums = item.osis
+              .map((o) => parseOsis(o)?.verse)
+              .filter(Boolean)
+              .join(", ");
+            return (
+              <button
+                key={item.key}
+                onClick={() => navigate(`/journal?open=${item.id}`)}
+                className={cn(
+                  "block w-full rounded-md border p-2.5 text-left hover:bg-accent/40",
+                  item.exact ? "border-primary/50" : "border-border hover:border-primary/40",
                 )}
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{r.title}</span>
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  {r.osis.map((o) => parseOsis(o)?.verse).filter(Boolean).join(", ") || "ch."}
-                </span>
-              </div>
-              {r.snippet && (
-                <div className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">{r.snippet}</div>
-              )}
-            </button>
-          ))}
+              >
+                <div className="flex items-center gap-1.5">
+                  <NotebookPen size={13} className="shrink-0 text-primary-700 dark:text-primary-400" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.title}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {verseNums ? `v.${verseNums}` : "ch."}
+                  </span>
+                </div>
+                {item.snippet && (
+                  <div className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">{item.snippet}</div>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

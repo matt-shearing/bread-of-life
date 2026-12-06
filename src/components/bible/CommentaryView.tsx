@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
 import { useUI } from "@/store/ui";
 import {
@@ -6,6 +6,7 @@ import {
   MISSLER_ACKNOWLEDGMENT,
   MISSLER_SOURCE,
   fetchCommentaryChapter,
+  type CommentaryBlock,
   type CommentaryChapter,
   type CommentarySource,
 } from "@/data/commentary";
@@ -83,23 +84,42 @@ export function CommentarySourceSelect({
 
 type OpenRef = (ho: string, chapter: number, verse?: number) => void;
 
+/** Find the commentary block covering `selectedVerse`: exact range first, then
+ *  the nearest preceding open block (for commentaries like Matthew Henry that
+ *  hang a whole pericope on its opening verse). */
+function matchCommentaryBlock(blocks: CommentaryBlock[], selectedVerse: number | null | undefined): number | null {
+  if (selectedVerse == null || blocks.length === 0) return null;
+  const exact = blocks.find((b) => selectedVerse >= b.verse && selectedVerse <= (b.endVerse ?? b.verse));
+  if (exact) return exact.verse;
+  let candidate: CommentaryBlock | null = null;
+  for (const b of blocks) {
+    if (b.verse <= selectedVerse && b.endVerse == null) candidate = b;
+    else if (b.verse > selectedVerse) break;
+  }
+  return candidate ? candidate.verse : null;
+}
+
 /** One chapter of the chosen commentary. `compact` is the rail's denser setting. */
 export function CommentaryView({
   ho,
   chapter,
   sources,
   onOpenRef,
+  selectedVerse,
   compact,
 }: {
   ho: string;
   chapter: number;
   sources: CommentarySource[];
   onOpenRef: OpenRef;
+  /** When set (e.g. inside the study rail), auto-scroll to and gently accent the matching block. */
+  selectedVerse?: number | null;
   compact?: boolean;
 }) {
   const commentarySource = useUI((s) => s.commentarySource);
   const [data, setData] = useState<CommentaryChapter | null>(null);
   const [state, setState] = useState<"loading" | "ok" | "empty">("loading");
+  const blockRefs = useRef<Map<number, HTMLElement>>(new Map());
   const isMissler = commentarySource === MISSLER_SOURCE.id;
   const sourceName = sources.find((s) => s.id === commentarySource)?.name ?? "";
 
@@ -118,6 +138,21 @@ export function CommentaryView({
       alive = false;
     };
   }, [ho, chapter, commentarySource]);
+
+  const matchedVerse = useMemo(
+    () => (data ? matchCommentaryBlock(data.blocks, selectedVerse) : null),
+    [data, selectedVerse],
+  );
+
+  // Follow the selected verse inside the study rail, respecting reduced motion.
+  useEffect(() => {
+    if (matchedVerse == null || !data) return;
+    const el = blockRefs.current.get(matchedVerse);
+    if (!el) return;
+    const reduced =
+      typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+  }, [matchedVerse, data, selectedVerse]);
 
   if (state === "loading") return <p className="text-muted-foreground">Loading commentary…</p>;
   if (state === "empty" || !data)
@@ -141,31 +176,46 @@ export function CommentaryView({
           {intro}
         </p>
       )}
-      {data.blocks.map((b) => (
-        <section key={b.verse} className="scroll-mt-4">
-          <div
+      {data.blocks.map((b) => {
+        const rangeAttr = b.endVerse && b.endVerse !== b.verse ? `${b.verse}-${b.endVerse}` : String(b.verse);
+        const isMatched = matchedVerse === b.verse;
+        return (
+          <section
+            key={b.verse}
+            data-commentary-verse={rangeAttr}
+            ref={(node) => {
+              if (node) blockRefs.current.set(b.verse, node);
+              else blockRefs.current.delete(b.verse);
+            }}
             className={cn(
-              "text-xs font-semibold uppercase tracking-wide text-primary-700 dark:text-primary-400",
-              compact ? "mb-1" : "mb-1.5",
+              "scroll-mt-4 rounded-md transition-colors",
+              isMatched && "-mx-2 border-l-2 border-primary bg-primary/10 px-2.5 py-2 dark:bg-primary/15",
             )}
           >
-            {b.endVerse && b.endVerse !== b.verse ? `Verses ${b.verse}–${b.endVerse}` : `Verse ${b.verse}`}
-          </div>
-          {b.paragraphs.map((p, i) => (
-            <p key={i} className={cn("text-foreground/90", compact ? "mb-2 text-[13.5px]" : "mb-3 leading-relaxed")}>
-              {p}
-            </p>
-          ))}
-          {b.xrefs && b.xrefs.length > 0 && (
-            <div className={cn("flex flex-wrap items-center gap-1.5", compact ? "mt-1.5" : "mt-2")}>
-              <Link2 size={13} className="text-muted-foreground" aria-hidden />
-              {b.xrefs.map((x) => (
-                <XrefChip key={x} osis={x} onOpen={onOpenRef} />
-              ))}
+            <div
+              className={cn(
+                "text-xs font-semibold uppercase tracking-wide text-primary-700 dark:text-primary-400",
+                compact ? "mb-1" : "mb-1.5",
+              )}
+            >
+              {b.endVerse && b.endVerse !== b.verse ? `Verses ${b.verse}–${b.endVerse}` : `Verse ${b.verse}`}
             </div>
-          )}
-        </section>
-      ))}
+            {b.paragraphs.map((p, i) => (
+              <p key={i} className={cn("text-foreground/90", compact ? "mb-2 text-[13.5px]" : "mb-3 leading-relaxed")}>
+                {p}
+              </p>
+            ))}
+            {b.xrefs && b.xrefs.length > 0 && (
+              <div className={cn("flex flex-wrap items-center gap-1.5", compact ? "mt-1.5" : "mt-2")}>
+                <Link2 size={13} className="text-muted-foreground" aria-hidden />
+                {b.xrefs.map((x) => (
+                  <XrefChip key={x} osis={x} onOpen={onOpenRef} />
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
       <p className={cn("pt-2 text-center text-muted-foreground", compact ? "text-[11px]" : "text-xs")}>
         {isMissler ? MISSLER_ACKNOWLEDGMENT : `${sourceName} · Public Domain`}
       </p>

@@ -7,7 +7,15 @@ import { db, type HighlightColor } from "@/db";
 import { setHighlight, clearHighlight, saveNote, recordProgress, addMemoryVerse } from "@/db/repos";
 import { bookVerseCount, loadChapterFor, translationById, type Chapter, type ChapterFailure, type Translation } from "@/data/bible";
 import { reportShown } from "@/data/licensed";
-import { refLabel, refRange, bookByHo } from "@/lib/osis";
+import { refLabel, refRange, bookByHo, parseOsis } from "@/lib/osis";
+import { formatPassageRef } from "@/lib/verseLink";
+import {
+  HIGHLIGHT_COLORS,
+  highlightColorLabel,
+  highlightColorTooltip,
+  useHighlightKey,
+  type HighlightKeyMap,
+} from "@/lib/highlightKey";
 import {
   citation,
   clearLiveSelection,
@@ -33,7 +41,7 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { getMisslerAudio } from "@/data/missler";
-import { CaptureDialog } from "./CaptureDialog";
+import { CaptureDialog, type CaptureVerse } from "./CaptureDialog";
 import { AudioPlayer } from "./AudioPlayer";
 
 /** Missler chapter audio (label → URL) merged alongside the BSB narrators, or `{}`
@@ -51,16 +59,28 @@ function useMisslerAudio(ho: string, chapter: number): Record<string, string> {
   return entries;
 }
 
-const COLORS: { key: HighlightColor; className: string }[] = [
-  { key: "amber", className: "hl-amber" },
-  { key: "rose", className: "hl-rose" },
-  { key: "sky", className: "hl-sky" },
-  { key: "green", className: "hl-green" },
-  { key: "violet", className: "hl-violet" },
-];
 const CLASS_BY_COLOR: Record<HighlightColor, string> = Object.fromEntries(
-  COLORS.map((c) => [c.key, c.className]),
+  HIGHLIGHT_COLORS.map((c) => [c.key, c.className]),
 ) as Record<HighlightColor, string>;
+
+/** Narrow reload token so changing an unrelated API key or API.Bible list never reloads BSB or other texts. */
+function licensedReloadKey(
+  id: string | null,
+  t: Translation | undefined,
+  keys: { esv: string; nlt: string; apiBible: string },
+  apiBibles: { id: string }[],
+): string {
+  if (!id) return "";
+  if (t?.source === "bundled" || t?.source === "helloao") return "";
+  if (t?.source === "esv" || id === "ESV") return `esv:${keys.esv}`;
+  if (t?.source === "nlt" || id === "NLT") return `nlt:${keys.nlt}`;
+  if (t?.source === "apibible" || id.startsWith("apibible:")) {
+    const remoteId = t?.remoteId ?? id.slice("apibible:".length);
+    const has = apiBibles.some((b) => b.id === remoteId);
+    return `api:${keys.apiBible}:${has ? "1" : "0"}`;
+  }
+  return "";
+}
 
 /** A run of verses grabbed together (shift+click, or "Select to…" then a tap). */
 interface VerseRange {
@@ -84,28 +104,48 @@ interface VerseRange {
  * "Continue reading" (it still counts towards the streak).
  *
  * `footerSpace` leaves room under the last verse for a floating button bar.
+ *
+ * `sanctuary` turns the reader into a Reader's Bible: flowing prose, no verse
+ * numbers, no annotation or margin icons, and generous whitespace.
  */
 export function Reader({
   swipeToChapter = true,
   scopeToPortion = false,
   trackPosition = true,
   footerSpace = false,
+  sanctuary = false,
   onListen,
 }: {
   swipeToChapter?: boolean;
   scopeToPortion?: boolean;
   trackPosition?: boolean;
   footerSpace?: boolean;
+  sanctuary?: boolean;
   /** Override what the chapter audio button queues — see AudioPlayer's `onStart`. */
   onListen?: (label: string) => void;
 } = {}) {
-  const { ho, chapter, translation, parallel, fontScale, readingLayout, selectVerse, setCompanionSeed, railOpen, setRailOpen, portion } =
-    useUI();
+  const {
+    ho,
+    chapter,
+    translation,
+    parallel,
+    fontScale,
+    readingLayout,
+    selectVerse,
+    setCompanionSeed,
+    railOpen,
+    setRailOpen,
+    setRailTab,
+    portion,
+  } = useUI();
   const target = useUI((s) => s.target);
   const peeking = useUI((s) => s.returnTo != null);
+  const highlightKey = useHighlightKey();
   // On touch screens the verse actions open as a bottom sheet with labelled buttons
   // (tooltips never show on touch, and the popover covered the verses above).
   const sheetMode = useCoarsePointer();
+  const effectiveLayout = sanctuary ? "flowing" : readingLayout;
+  const effectiveParallel = sanctuary ? null : parallel;
   const active =
     scopeToPortion && portion && portion.ho === ho && portion.chapter === chapter ? portion : null;
   const activeKey = active ? `${active.ho}.${active.chapter}.${active.start}.${active.end}` : "";
@@ -113,11 +153,12 @@ export function Reader({
   const navigate = useNavigate();
   const misslerAudio = useMisslerAudio(ho, chapter);
   const [ch, setCh] = useState<Chapter | null>(null);
+  const [loadedKey, setLoadedKey] = useState("");
   const [ch2, setCh2] = useState<Chapter | null>(null);
   const [failure, setFailure] = useState<ChapterFailure | undefined>();
   const [failure2, setFailure2] = useState<ChapterFailure | undefined>();
   const [loading, setLoading] = useState(true);
-  const [capture, setCapture] = useState<{ mode: "journal" | "prayer"; verse: number; text: string } | null>(null);
+  const [capture, setCapture] = useState<{ mode: "journal" | "prayer"; verses: CaptureVerse[] } | null>(null);
   const [noteVerse, setNoteVerse] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -131,13 +172,16 @@ export function Reader({
   // Parallel view stacks the second translation under each verse when the column is narrow.
   const [narrow, setNarrow] = useState(false);
 
-  // Re-read the translation when a key or the API.Bible list changes.
+  // Re-read the translation only when its OWN key or API.Bible entry changes.
   const bibleKeys = useUI((s) => s.bibleKeys);
   const apiBibles = useUI((s) => s.apiBibleBibles);
   const tMain = translationById(translation);
-  const tPar = translationById(parallel);
+  const tPar = translationById(effectiveParallel);
   const translationShort = tMain?.short ?? translation;
   const copyNotice = tMain?.copyNotice;
+  const mainReloadKey = licensedReloadKey(translation, tMain, bibleKeys, apiBibles);
+  const parReloadKey = licensedReloadKey(effectiveParallel, tPar, bibleKeys, apiBibles);
+  const currentChapterKey = `${translation}:${ho}:${chapter}:${mainReloadKey}`;
 
   /* ------------------------------ grabbing verses ----------------------------- */
 
@@ -151,11 +195,13 @@ export function Reader({
   // Where a shift+click measures from: the last verse tapped on its own.
   const anchor = useRef<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [rangeMemorised, setRangeMemorised] = useState(false);
 
   const clearGrab = useCallback(() => {
     setRange(null);
     setPickFrom(null);
     setSelection(null);
+    setRangeMemorised(false);
     clearLiveSelection();
   }, []);
 
@@ -164,6 +210,7 @@ export function Reader({
     setRange(null);
     setPickFrom(null);
     setSelection(null);
+    setRangeMemorised(false);
     setSheet(null);
     setFocusN(null);
     anchor.current = null;
@@ -184,6 +231,7 @@ export function Reader({
           // drop a verse run that was sitting there.
           setRange(null);
           setPickFrom(null);
+          setRangeMemorised(false);
         }
       }, 80);
     };
@@ -198,7 +246,10 @@ export function Reader({
   useEffect(() => {
     if (!range && pickFrom === null && !selection) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") clearGrab();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        clearGrab();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -233,7 +284,7 @@ export function Reader({
     const dy = t.clientY - s.y;
     const adx = Math.abs(dx);
     if (Date.now() - s.t > 600 || adx < 60 || adx < Math.abs(dy) * 2) return;
-    if (!railOpen && dx < 0 && s.x > s.w - 32) {
+    if (!sanctuary && !railOpen && dx < 0 && s.x > s.w - 32) {
       setRailOpen(true); // edge-swipe in from the right opens commentary
       return;
     }
@@ -246,6 +297,7 @@ export function Reader({
     loadChapterFor(translation, ho, chapter).then(({ chapter: c, failure: why, fumsToken }) => {
       if (!alive) return;
       setCh(c);
+      setLoadedKey(currentChapterKey);
       setFailure(why);
       void reportShown(fumsToken); // API.Bible's FUMS: every display is counted
       setLoading(false);
@@ -272,13 +324,80 @@ export function Reader({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [translation, ho, chapter, bibleKeys, apiBibles]);
+  }, [translation, ho, chapter, mainReloadKey]);
 
-  // Land on a requested verse once its chapter has rendered: scroll it into view,
-  // flash it, and give it keyboard focus. The request is then cleared.
+  // Some licences cap how much of one book may be on screen (the ESV: half). A chapter
+  // that is more than that — only ever in a one- or two-chapter book — is shown a
+  // part at a time, with a button to the other part.
+  const pageShare = Math.min(tMain?.maxBookShareOnPage ?? 1, effectiveParallel ? (tPar?.maxBookShareOnPage ?? 1) : 1);
+  const [bookVersesState, setBookVersesState] = useState<{ ho: string; count: number | undefined } | null>(null);
   useEffect(() => {
-    if (loading || !ch || !target || target.ho !== ho || target.chapter !== chapter) return;
+    let alive = true;
+    if (pageShare >= 1) return;
+    bookVerseCount(ho).then((count) => {
+      if (alive) setBookVersesState({ ho, count });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [ho, pageShare]);
+  const bookVersesReady = pageShare >= 1 || bookVersesState?.ho === ho;
+  const bookVerses = pageShare < 1 && bookVersesState?.ho === ho ? bookVersesState.count : undefined;
+  const [part, setPart] = useState(0);
+  useEffect(() => setPart(0), [ho, chapter, translation, effectiveParallel]);
+  const pages = useMemo(() => {
+    if (!ch || pageShare >= 1 || !bookVerses) return null;
+    const nums = ch.items.filter((i) => i.t === "v").map((i) => (i as { n: number }).n);
+    const limit = Math.max(1, Math.floor(bookVerses * pageShare));
+    if (nums.length <= limit) return null;
+    // As few parts as the limit allows, evenly sized (Jude: 1–9, 10–18, 19–25).
+    const size = Math.ceil(nums.length / Math.ceil(nums.length / limit));
+    const out: { start: number; end: number }[] = [];
+    for (let i = 0; i < nums.length; i += size) out.push({ start: nums[i], end: nums[Math.min(nums.length, i + size) - 1] });
+    return out;
+  }, [ch, pageShare, bookVerses]);
+  const window_ = pages ? pages[Math.min(part, pages.length - 1)] : null;
+  const shown = useMemo(() => {
+    if (!ch || !window_) return ch?.items ?? [];
+    // Keep a heading only when the verse after it is on this page.
+    const out: typeof ch.items = [];
+    let pending: (typeof ch.items)[number] | null = null;
+    for (const it of ch.items) {
+      if (it.t === "h") {
+        pending = it;
+        continue;
+      }
+      if (it.n >= window_.start && it.n <= window_.end) {
+        if (pending) out.push(pending);
+        out.push(it);
+      }
+      pending = null;
+    }
+    return out;
+  }, [ch, window_]);
+
+  // Land on a requested verse once its chapter (and pagination page, if any) has
+  // rendered: scroll it into view, flash it, and give it keyboard focus.
+  useEffect(() => {
+    if (
+      loading ||
+      !ch ||
+      loadedKey !== currentChapterKey ||
+      !bookVersesReady ||
+      !target ||
+      target.ho !== ho ||
+      target.chapter !== chapter
+    ) {
+      return;
+    }
     const { verse, flash } = target;
+    if (pages) {
+      const idx = pages.findIndex((p) => verse >= p.start && verse <= p.end);
+      if (idx >= 0 && idx !== part) {
+        setPart(idx);
+        return;
+      }
+    }
     const raf = window.requestAnimationFrame(() => {
       const el = document.getElementById(`rv-${verse}`);
       if (el) {
@@ -293,7 +412,7 @@ export function Reader({
     });
     return () => window.cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target?.nonce, loading, ch, ho, chapter]);
+  }, [target?.nonce, loading, ch, loadedKey, currentChapterKey, ho, chapter, bookVersesReady, pages, part]);
 
   useEffect(() => {
     if (flashN == null) return;
@@ -352,20 +471,20 @@ export function Reader({
   // Parallel columns get cramped beside the study rail on the Fold; stack them there.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !parallel) return;
+    if (!el || !effectiveParallel) return;
     const ro = new ResizeObserver(() => setNarrow(el.clientWidth < 560));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [parallel, loading]);
+  }, [effectiveParallel, loading]);
 
   useEffect(() => {
-    if (!parallel) {
+    if (!effectiveParallel) {
       setCh2(null);
       setFailure2(undefined);
       return;
     }
     let alive = true;
-    loadChapterFor(parallel, ho, chapter).then(({ chapter: c, failure: why, fumsToken }) => {
+    loadChapterFor(effectiveParallel, ho, chapter).then(({ chapter: c, failure: why, fumsToken }) => {
       if (!alive) return;
       setCh2(c);
       setFailure2(why);
@@ -374,53 +493,7 @@ export function Reader({
     return () => {
       alive = false;
     };
-  }, [parallel, ho, chapter, bibleKeys, apiBibles]);
-
-  // Some licences cap how much of one book may be on screen (the ESV: half). A chapter
-  // that is more than that — only ever in a one- or two-chapter book — is shown a
-  // part at a time, with a button to the other part.
-  const pageShare = Math.min(tMain?.maxBookShareOnPage ?? 1, parallel ? (tPar?.maxBookShareOnPage ?? 1) : 1);
-  const [bookVerses, setBookVerses] = useState<number | undefined>();
-  useEffect(() => {
-    let alive = true;
-    if (pageShare >= 1) return setBookVerses(undefined);
-    bookVerseCount(ho).then((n) => alive && setBookVerses(n));
-    return () => {
-      alive = false;
-    };
-  }, [ho, pageShare]);
-  const [part, setPart] = useState(0);
-  useEffect(() => setPart(0), [ho, chapter, translation, parallel]);
-  const pages = useMemo(() => {
-    if (!ch || pageShare >= 1 || !bookVerses) return null;
-    const nums = ch.items.filter((i) => i.t === "v").map((i) => (i as { n: number }).n);
-    const limit = Math.max(1, Math.floor(bookVerses * pageShare));
-    if (nums.length <= limit) return null;
-    // As few parts as the limit allows, evenly sized (Jude: 1–9, 10–18, 19–25).
-    const size = Math.ceil(nums.length / Math.ceil(nums.length / limit));
-    const out: { start: number; end: number }[] = [];
-    for (let i = 0; i < nums.length; i += size) out.push({ start: nums[i], end: nums[Math.min(nums.length, i + size) - 1] });
-    return out;
-  }, [ch, pageShare, bookVerses]);
-  const window_ = pages ? pages[Math.min(part, pages.length - 1)] : null;
-  const shown = useMemo(() => {
-    if (!ch || !window_) return ch?.items ?? [];
-    // Keep a heading only when the verse after it is on this page.
-    const out: typeof ch.items = [];
-    let pending: (typeof ch.items)[number] | null = null;
-    for (const it of ch.items) {
-      if (it.t === "h") {
-        pending = it;
-        continue;
-      }
-      if (it.n >= window_.start && it.n <= window_.end) {
-        if (pending) out.push(pending);
-        out.push(it);
-      }
-      pending = null;
-    }
-    return out;
-  }, [ch, window_]);
+  }, [effectiveParallel, ho, chapter, parReloadKey]);
 
   const secMap = useMemo(() => {
     const m = new Map<number, string>();
@@ -461,6 +534,31 @@ export function Reader({
     [],
   );
 
+  // Living Bible margins: live-query journal entries and prayers referencing verses in this chapter.
+  const chapterLinks = useLiveQuery(async () => {
+    const journalVerses = new Set<number>();
+    const prayerByVerse = new Map<number, "active" | "answered">();
+    const [allJournal, allPrayers] = await Promise.all([db.journal.toArray(), db.prayers.toArray()]);
+    for (const j of allJournal) {
+      for (const osis of j.linkedOsis) {
+        const p = parseOsis(osis);
+        if (p && p.ho === ho && p.chapter === chapter && p.verse != null) {
+          journalVerses.add(p.verse);
+        }
+      }
+    }
+    for (const pr of allPrayers) {
+      for (const osis of pr.linkedOsis) {
+        const p = parseOsis(osis);
+        if (p && p.ho === ho && p.chapter === chapter && p.verse != null) {
+          if (pr.status === "answered") prayerByVerse.set(p.verse, "answered");
+          else if (!prayerByVerse.has(p.verse)) prayerByVerse.set(p.verse, "active");
+        }
+      }
+    }
+    return { journalVerses, prayerByVerse };
+  }, [ho, chapter]);
+
   const hlByVerse = useMemo(() => {
     const m = new Map<number, HighlightColor>();
     for (const h of highlights ?? []) m.set(h.bbcccvvv - start, h.color);
@@ -487,11 +585,13 @@ export function Reader({
       setRange({ start: Math.min(pickFrom, n), end: Math.max(pickFrom, n) });
       anchor.current = pickFrom;
       setPickFrom(null);
+      setRangeMemorised(false);
       return true;
     }
     if (shift && anchor.current !== null && anchor.current !== n) {
       clearLiveSelection(); // a stray caret selection would win the tray back
       setRange({ start: Math.min(anchor.current, n), end: Math.max(anchor.current, n) });
+      setRangeMemorised(false);
       return true;
     }
     // A plain tap is the way out of a range as well as the way into the toolbar.
@@ -519,7 +619,7 @@ export function Reader({
     el?.scrollIntoView({ block: "nearest" });
   }
 
-  /** The verses the tray would copy, or null when there is nothing grabbed. */
+  /** The verses the tray would act on, or null when there is nothing grabbed. */
   const grabbed = useMemo((): { n: number; text: string }[] | null => {
     if (selection) return selection.verses;
     if (!range) return null;
@@ -531,11 +631,59 @@ export function Reader({
     return out.length ? out : null;
   }, [selection, range, textByVerse]);
 
+  /** For QuoteTray highlight swatches: the colour shared by every verse in `grabbed`, if any. */
+  const sharedGrabColor = useMemo<HighlightColor | undefined>(() => {
+    if (!grabbed || grabbed.length === 0) return undefined;
+    const first = hlByVerse.get(grabbed[0].n);
+    if (!first) return undefined;
+    return grabbed.every((v) => hlByVerse.get(v.n) === first) ? first : undefined;
+  }, [grabbed, hlByVerse]);
+
   function copyGrabbed() {
     if (!grabbed) return;
     void navigator.clipboard?.writeText(citation(ho, chapter, grabbed, translationShort, copyNotice));
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
+  }
+
+  async function highlightGrabbed(color: HighlightColor) {
+    if (!grabbed || grabbed.length === 0) return;
+    if (sharedGrabColor === color) {
+      await Promise.all(grabbed.map((v) => clearHighlight(ho, chapter, v.n)));
+    } else {
+      await Promise.all(grabbed.map((v) => setHighlight(ho, chapter, v.n, color)));
+    }
+  }
+
+  function captureGrabbed(mode: "journal" | "prayer") {
+    if (!grabbed || grabbed.length === 0) return;
+    // Capture whole verse texts when a verse range is active; keep selected words when partial text selection.
+    const verses = grabbed.map((v) => ({ n: v.n, text: v.text }));
+    setCapture({ mode, verses });
+    clearGrab();
+  }
+
+  async function memoriseGrabbed() {
+    if (!grabbed || grabbed.length === 0 || grabbed.length > 4) return;
+    await Promise.all(
+      grabbed.map((v) =>
+        addMemoryVerse({
+          ho,
+          chapter,
+          verse: v.n,
+          text: textByVerse.get(v.n) ?? v.text,
+          translation,
+        }),
+      ),
+    );
+    setRangeMemorised(true);
+    window.setTimeout(() => setRangeMemorised(false), 1600);
+  }
+
+  function openMineForVerse(n: number) {
+    selectVerse(n);
+    setRailTab("references");
+    setRailOpen(true);
   }
 
   /** Everything a verse's actions (popover or sheet) can do, for verse `n`. */
@@ -549,7 +697,7 @@ export function Reader({
       },
       onNote: () => setNoteVerse(n),
       onMemorise: () => addMemoryVerse({ ho, chapter, verse: n, text, translation }),
-      onCapture: (mode: "journal" | "prayer") => setCapture({ mode, verse: n, text }),
+      onCapture: (mode: "journal" | "prayer") => setCapture({ mode, verses: [{ n, text }] }),
       onAsk: () => {
         setCompanionSeed(`Help me understand ${refLabel(ho, chapter, n)}: “${text}”`);
         navigate("/companion");
@@ -572,6 +720,14 @@ export function Reader({
 
   const tabStop = focusN ?? verseNums[0];
   const sheetText = sheet ? textByVerse.get(sheet.n) : undefined;
+  const captureLabel = capture
+    ? formatPassageRef(
+        ho,
+        chapter,
+        capture.verses[0]?.n,
+        capture.verses.length > 1 ? capture.verses[capture.verses.length - 1]?.n : undefined,
+      )
+    : "";
 
   return (
     <div
@@ -586,7 +742,7 @@ export function Reader({
       // tapping a verse. Taps on a verse or on the tray itself are theirs to handle.
       onClick={(e) => {
         const el = e.target as HTMLElement;
-        if (el.closest("[data-verse]") || el.closest("[data-quote-tray]")) return;
+        if (el.closest("[data-verse]") || el.closest("[data-quote-tray]") || el.closest("[data-margin-badge]")) return;
         if (range || pickFrom !== null) clearGrab();
       }}
     >
@@ -608,14 +764,29 @@ export function Reader({
                 : null
         }
         copied={copied}
+        memorised={rangeMemorised}
+        canMemorise={pickFrom === null && !!grabbed && grabbed.length >= 1 && grabbed.length <= 4}
+        activeColor={sharedGrabColor}
+        highlightKey={highlightKey}
         onCopy={pickFrom !== null ? null : copyGrabbed}
+        onHighlight={pickFrom !== null || !grabbed ? null : (c) => void highlightGrabbed(c)}
+        onCapture={pickFrom !== null || !grabbed ? null : captureGrabbed}
+        onMemorise={pickFrom !== null || !grabbed ? null : () => void memoriseGrabbed()}
         onDismiss={clearGrab}
       />
 
-      <article className={cn("mx-auto px-4 py-6 md:px-8 md:py-8", parallel && !narrow ? "max-w-4xl" : "max-w-2xl")}>
-        <div className="mb-6 flex items-center justify-between gap-3">
-          <h2 className="font-serif text-3xl font-bold">{refLabel(ho, chapter)}</h2>
-          <AudioPlayer audio={audio} onStart={onListen} />
+      <article
+        className={cn(
+          "mx-auto px-4 md:px-8",
+          sanctuary ? "max-w-2xl py-12 md:py-16" : "py-6 md:py-8",
+          effectiveParallel && !narrow ? "max-w-4xl" : "max-w-2xl",
+        )}
+      >
+        <div className={cn("mb-6 flex items-center justify-between gap-3", sanctuary && "mb-8 justify-center")}>
+          <h2 className={cn("font-serif text-3xl font-bold", sanctuary && "text-center tracking-tight")}>
+            {refLabel(ho, chapter)}
+          </h2>
+          {!sanctuary && <AudioPlayer audio={audio} onStart={onListen} />}
         </div>
         {active && (
           <div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-primary-700 dark:text-primary-300">
@@ -623,20 +794,22 @@ export function Reader({
             <span className="text-muted-foreground"> · the rest of the chapter is dimmed for context</span>
           </div>
         )}
-        {parallel && !narrow && (
+        {effectiveParallel && !narrow && (
           <div className="mb-3 grid grid-cols-2 gap-6 border-b border-border pb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             <div>{translationShort}</div>
             <div>
-              {tPar?.short ?? parallel}
+              {tPar?.short ?? effectiveParallel}
               {!ch2 && failure2 && (
-                <span className="ml-2 font-normal normal-case tracking-normal">— {failureMessage(parallel, tPar, failure2)}</span>
+                <span className="ml-2 font-normal normal-case tracking-normal">
+                  — {failureMessage(effectiveParallel, tPar, failure2)}
+                </span>
               )}
             </div>
           </div>
         )}
-        {parallel && narrow && !ch2 && failure2 && (
+        {effectiveParallel && narrow && !ch2 && failure2 && (
           <p className="mb-3 text-xs text-muted-foreground">
-            {tPar?.short ?? parallel}: {failureMessage(parallel, tPar, failure2)}
+            {tPar?.short ?? effectiveParallel}: {failureMessage(effectiveParallel, tPar, failure2)}
           </p>
         )}
         {pages && window_ && (
@@ -651,6 +824,9 @@ export function Reader({
             );
           }
           const dim = !!active && (item.n < active.start || item.n > active.end);
+          const noteBody = noteByVerse.get(item.n);
+          const hasJournal = !sanctuary && (chapterLinks?.journalVerses.has(item.n) ?? false);
+          const prayerStatus = !sanctuary ? chapterLinks?.prayerByVerse.get(item.n) : undefined;
           const verse = (
             <Verse
               ho={ho}
@@ -660,8 +836,10 @@ export function Reader({
               translationShort={translationShort}
               anchorId={`rv-${item.n}`}
               dim={dim}
+              sanctuary={sanctuary}
               color={hlByVerse.get(item.n)}
-              hasNote={noteByVerse.has(item.n)}
+              highlightKey={highlightKey}
+              noteBody={noteBody}
               memorised={memByVerse.has(item.n)}
               inRange={!!range && item.n >= range.start && item.n <= range.end}
               isRangeAnchor={pickFrom === item.n}
@@ -677,23 +855,39 @@ export function Reader({
               {...handlersFor(item.n, item.text)}
             />
           );
-          if (parallel && narrow) {
+          const marginBadges =
+            hasJournal || prayerStatus ? (
+              <MarginBadges
+                verse={item.n}
+                hasJournal={hasJournal}
+                prayerStatus={prayerStatus}
+                onOpen={() => openMineForVerse(item.n)}
+              />
+            ) : null;
+
+          if (effectiveParallel && narrow) {
             return (
               <div key={i} className="mb-3">
-                <div className="leading-relaxed">{verse}</div>
+                <div className="leading-relaxed">
+                  {verse}
+                  {marginBadges}
+                </div>
                 <div className="mt-1 border-l-2 border-border pl-3 font-serif text-[0.9em] leading-relaxed text-muted-foreground">
                   <span className="mr-1 font-sans text-[0.7em] font-semibold uppercase tracking-wide">
-                    {tPar?.short ?? parallel}
+                    {tPar?.short ?? effectiveParallel}
                   </span>
                   {secMap.get(item.n) ?? "…"}
                 </div>
               </div>
             );
           }
-          if (parallel) {
+          if (effectiveParallel) {
             return (
               <div key={i} className="mb-3 grid grid-cols-2 gap-6">
-                <div>{verse}</div>
+                <div>
+                  {verse}
+                  {marginBadges}
+                </div>
                 <div className="font-serif leading-relaxed text-foreground/90">
                   <sup className="mr-0.5 align-super text-[0.62em] font-sans font-semibold text-primary-700 dark:text-primary-400">
                     {item.n}
@@ -703,17 +897,21 @@ export function Reader({
               </div>
             );
           }
-          return readingLayout === "lines" ? (
+          return effectiveLayout === "lines" ? (
             <p key={i} className="mb-2 leading-relaxed">
               {verse}
+              {marginBadges}
             </p>
           ) : (
-            <Fragment key={i}>{verse} </Fragment>
+            <Fragment key={i}>
+              {verse}
+              {marginBadges}{" "}
+            </Fragment>
           );
         })}
         <div className="mt-10 space-y-1 text-center text-xs text-muted-foreground" data-testid="translation-notice">
           <TranslationNotice t={tMain} chapter={ch} fallback={translation} />
-          {parallel && ch2 && <TranslationNotice t={tPar} chapter={ch2} fallback={parallel} />}
+          {effectiveParallel && ch2 && <TranslationNotice t={tPar} chapter={ch2} fallback={effectiveParallel} />}
           {pages && window_ && (
             <PagePart pages={pages} part={Math.min(part, pages.length - 1)} onPart={setPart} />
           )}
@@ -734,7 +932,8 @@ export function Reader({
                 text={sheetText}
                 translationShort={translationShort}
                 color={hlByVerse.get(sheet.n)}
-                hasNote={noteByVerse.has(sheet.n)}
+                highlightKey={highlightKey}
+                noteBody={noteByVerse.get(sheet.n)}
                 memorised={memByVerse.has(sheet.n)}
                 fragment={sheet.fragment}
                 onClose={close}
@@ -750,9 +949,10 @@ export function Reader({
           mode={capture.mode}
           ho={ho}
           chapter={chapter}
-          verse={capture.verse}
-          verseText={capture.text}
-          label={refLabel(ho, chapter, capture.verse)}
+          verses={capture.verses}
+          label={captureLabel}
+          translationId={translation}
+          translationShort={translationShort}
           onClose={() => setCapture(null)}
         />
       )}
@@ -770,14 +970,65 @@ export function Reader({
   );
 }
 
+/** Quiet, clickable margin indicators for verses linked to your prayers or journal entries. */
+function MarginBadges({
+  verse,
+  hasJournal,
+  prayerStatus,
+  onOpen,
+}: {
+  verse: number;
+  hasJournal: boolean;
+  prayerStatus?: "active" | "answered";
+  onOpen: () => void;
+}) {
+  const parts: string[] = [];
+  if (prayerStatus === "answered") parts.push("answered prayer");
+  else if (prayerStatus === "active") parts.push("prayer");
+  if (hasJournal) parts.push("journal entry");
+  const label = `Verse ${verse} linked to ${parts.join(" and ")} — open Mine panel`;
+
+  return (
+    <Tooltip label={`Linked to ${parts.join(" & ")} · open Mine`}>
+      <button
+        type="button"
+        data-margin-badge
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen();
+        }}
+        aria-label={label}
+        className="ml-1 inline-flex select-none items-center gap-0.5 rounded px-0.5 py-0.5 align-super opacity-80 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {prayerStatus && (
+          <HandHeart
+            size={12}
+            aria-hidden
+            className={
+              prayerStatus === "answered"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-rose-500/85 dark:text-rose-400"
+            }
+          />
+        )}
+        {hasJournal && (
+          <NotebookPen size={12} aria-hidden className="text-primary-600 dark:text-primary-400" />
+        )}
+      </button>
+    </Tooltip>
+  );
+}
+
 /** What to tell the reader when a chapter could not be loaded. */
 function failureMessage(id: string, t: Translation | undefined, failure: ChapterFailure | undefined): string {
   const name = t?.name ?? id;
   switch (failure) {
     case "no-key":
       return `${name} is read with your own free API key. Add one in Settings → Bible translations.`;
-    case "bad-key":
-      return `The ${t?.source === "esv" ? "ESV" : "API.Bible"} API did not accept your key. Check it in Settings → Bible translations.`;
+    case "bad-key": {
+      const provider = t?.source === "esv" ? "ESV" : t?.source === "nlt" ? "NLT" : "API.Bible";
+      return `The ${provider} API did not accept your key. Check it in Settings → Bible translations.`;
+    }
     case "not-licensed":
       return `Your API key is not licensed to read ${name}. Check which texts your key can read in Settings → Bible translations.`;
     case "rate-limited":
@@ -860,7 +1111,8 @@ function topVisibleVerse(scroller: HTMLElement): number | null {
 }
 
 /**
- * The floating pill that says what you have hold of and offers to copy it.
+ * The floating pill that says what you have hold of and lets you highlight, copy,
+ * journal, pray over, or memorise the whole selected range in one tap.
  *
  * It rides at the top of the reading column rather than the bottom: the bottom is
  * where the guided reader's "Mark read & next" button lives, and on a phone it is
@@ -871,41 +1123,138 @@ function QuoteTray({
   label,
   detail,
   copied,
+  memorised,
+  canMemorise,
+  activeColor,
+  highlightKey,
   onCopy,
+  onHighlight,
+  onCapture,
+  onMemorise,
   onDismiss,
 }: {
   label: string | null;
   detail: string | null;
   copied: boolean;
+  memorised: boolean;
+  canMemorise: boolean;
+  activeColor?: HighlightColor;
+  highlightKey: HighlightKeyMap;
   onCopy: (() => void) | null;
+  onHighlight: ((color: HighlightColor) => void) | null;
+  onCapture: ((mode: "journal" | "prayer") => void) | null;
+  onMemorise: (() => void) | null;
   onDismiss: () => void;
 }) {
   if (!label) return null;
+  const hasActions = Boolean(onCopy || onHighlight || onCapture);
   return (
     <div data-quote-tray className="pointer-events-none sticky top-0 z-30 h-0">
       <div className="flex justify-center px-3 pt-3">
-        <div className="pointer-events-auto flex max-w-[min(36rem,calc(100vw-2rem))] items-center gap-2 rounded-full border border-primary/30 bg-card/95 py-1.5 pl-4 pr-1.5 text-sm shadow-card backdrop-blur">
+        <div
+          className={cn(
+            "pointer-events-auto flex max-w-[min(46rem,calc(100vw-1.5rem))] flex-wrap items-center gap-x-2 gap-y-1.5 border border-primary/30 bg-card/95 text-sm shadow-card backdrop-blur",
+            hasActions ? "rounded-2xl px-3 py-2" : "rounded-full py-1.5 pl-4 pr-1.5",
+          )}
+        >
           <div className="min-w-0">
             <div className="truncate font-medium">{label}</div>
             {detail && <div className="truncate text-xs text-muted-foreground">{detail}</div>}
           </div>
-          {onCopy && (
-            <Button size="sm" variant={copied ? "success" : "primary"} className="shrink-0 rounded-full" onClick={onCopy}>
-              {copied ? (
+
+          {onHighlight && (
+            <div
+              className="flex items-center gap-1 border-l border-border pl-2"
+              role="group"
+              aria-label="Highlight selected verses"
+            >
+              {HIGHLIGHT_COLORS.map((c) => {
+                const tip = highlightColorTooltip(c.key, highlightKey);
+                const pressed = activeColor === c.key;
+                return (
+                  <Tooltip key={c.key} label={pressed ? `Clear ${tip}` : `Highlight ${tip}`}>
+                    <button
+                      type="button"
+                      aria-label={pressed ? `Clear ${tip}` : `Highlight ${tip}`}
+                      aria-pressed={pressed}
+                      title={tip}
+                      onClick={() => onHighlight(c.key)}
+                      className="flex h-7 w-7 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+                    >
+                      <span
+                        className={cn(
+                          "block h-5 w-5 rounded-full border border-border transition-transform hover:scale-110 [@media(pointer:coarse)]:h-6 [@media(pointer:coarse)]:w-6",
+                          c.className,
+                          pressed && "ring-2 ring-primary ring-offset-1 ring-offset-card",
+                        )}
+                      />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          )}
+
+          {hasActions && (
+            <div className="flex flex-wrap items-center gap-1">
+              {onCopy && (
+                <Button size="sm" variant={copied ? "success" : "primary"} className="shrink-0 rounded-full" onClick={onCopy}>
+                  {copied ? (
+                    <>
+                      <Check size={14} /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={14} /> Copy
+                    </>
+                  )}
+                </Button>
+              )}
+              {onCapture && (
                 <>
-                  <Check size={14} /> Copied
-                </>
-              ) : (
-                <>
-                  <Copy size={14} /> Copy
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0 rounded-full"
+                    onClick={() => onCapture("journal")}
+                  >
+                    <NotebookPen size={14} /> Journal
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0 rounded-full"
+                    onClick={() => onCapture("prayer")}
+                  >
+                    <HandHeart size={14} /> Pray
+                  </Button>
                 </>
               )}
-            </Button>
+              {canMemorise && onMemorise && (
+                <Button
+                  size="sm"
+                  variant={memorised ? "success" : "outline"}
+                  className="shrink-0 rounded-full"
+                  onClick={onMemorise}
+                >
+                  {memorised ? (
+                    <>
+                      <Check size={14} /> Added
+                    </>
+                  ) : (
+                    <>
+                      <Brain size={14} /> Memorise
+                    </>
+                  )}
+                </Button>
+              )}
+            </div>
           )}
+
           <Button
             size="icon"
             variant="ghost"
-            className="h-8 w-8 shrink-0 rounded-full"
+            className="ml-auto h-8 w-8 shrink-0 rounded-full"
             onClick={onDismiss}
             aria-label={onCopy ? "Clear selection" : "Cancel"}
           >
@@ -933,8 +1282,10 @@ interface VerseProps extends VerseHandlers {
   translationShort: string;
   anchorId?: string;
   dim?: boolean;
+  sanctuary?: boolean;
   color?: HighlightColor;
-  hasNote: boolean;
+  highlightKey: HighlightKeyMap;
+  noteBody?: string;
   memorised: boolean;
   inRange: boolean;
   isRangeAnchor: boolean;
@@ -961,8 +1312,10 @@ function Verse({
   translationShort,
   anchorId,
   dim,
+  sanctuary,
   color,
-  hasNote,
+  highlightKey,
+  noteBody,
   memorised,
   inRange,
   isRangeAnchor,
@@ -982,6 +1335,7 @@ function Verse({
   // open time rather than at copy time so it survives the popover taking focus.
   const [fragment, setFragment] = useState<{ n: number; text: string }[] | null>(null);
   const down = useRef<{ x: number; y: number } | null>(null);
+  const hasNote = Boolean(noteBody);
 
   function readFragment() {
     const live = readVerseSelection(document.getElementById("reader-scroll"));
@@ -1068,22 +1422,24 @@ function Verse({
             flash && "verse-flash",
           )}
         >
-          <sup className="mr-0.5 select-none align-super text-[0.62em] font-sans font-semibold text-primary-700 dark:text-primary-400">
-            {n}
-          </sup>
+          {!sanctuary && (
+            <sup className="mr-0.5 select-none align-super text-[0.62em] font-sans font-semibold text-primary-700 dark:text-primary-400">
+              {n}
+            </sup>
+          )}
           {/* The words, and only the words — see src/lib/quote.ts. `select-text`
               defends the selection against any inherited user-select: none. */}
           <span data-verse-text className="select-text">
             {text}
           </span>
-          {hasNote && (
+          {!sanctuary && hasNote && (
             <StickyNote
               aria-label="Has a note"
               className="ml-1 inline-block select-none align-super text-primary-500"
               size={12}
             />
           )}
-          {memorised && (
+          {!sanctuary && memorised && (
             <Brain
               aria-label="In Memory Lane"
               className="ml-1 inline-block select-none align-super text-primary-500"
@@ -1101,7 +1457,8 @@ function Verse({
           text={text}
           translationShort={translationShort}
           color={color}
-          hasNote={hasNote}
+          highlightKey={highlightKey}
+          noteBody={noteBody}
           memorised={memorised}
           fragment={fragment}
           onClose={() => setOpen(false)}
@@ -1125,7 +1482,8 @@ function VerseActions({
   text,
   translationShort,
   color,
-  hasNote,
+  highlightKey,
+  noteBody,
   memorised,
   fragment,
   onClose,
@@ -1142,7 +1500,8 @@ function VerseActions({
   text: string;
   translationShort: string;
   color?: HighlightColor;
-  hasNote: boolean;
+  highlightKey: HighlightKeyMap;
+  noteBody?: string;
   memorised: boolean;
   fragment: { n: number; text: string }[] | null;
   onClose: () => void;
@@ -1151,6 +1510,8 @@ function VerseActions({
   const copyNotice = useUI((s) => translationById(s.translation)?.copyNotice);
   const inMemory = memorised || justAdded;
   const sheet = variant === "sheet";
+  const hasNote = Boolean(noteBody);
+  const anyNamedColor = HIGHLIGHT_COLORS.some((c) => Boolean(highlightKey[c.key]));
 
   const toggleColor = (c: HighlightColor) => {
     if (color === c) clearHighlight(ho, chapter, n);
@@ -1180,38 +1541,89 @@ function VerseActions({
     { key: "ask", label: "Ask", icon: <Sparkles size={18} />, run: () => { onClose(); onAsk(); } },
   ];
 
+  const activeColorCustom = color ? highlightKey[color] : undefined;
+
   const heading = (
     <>
       {refLabel(ho, chapter, n)}
+      {activeColorCustom && (
+        <span className="ml-1.5 rounded-full bg-accent px-1.5 py-0.5 font-normal text-[11px] text-foreground/80">
+          {activeColorCustom}
+        </span>
+      )}
       {fragment && <span className="ml-1 font-normal text-primary-700 dark:text-primary-300">· selected words</span>}
     </>
   );
 
+  const notePreview = noteBody ? (
+    <button
+      type="button"
+      onClick={() => {
+        onClose();
+        onNote();
+      }}
+      className={cn(
+        "mt-2 flex w-full items-start gap-2 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-left transition-colors hover:border-primary/45 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        sheet ? "min-h-11 py-2 text-xs" : "max-w-[18.5rem] text-xs",
+      )}
+    >
+      <StickyNote size={13} className="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden />
+      <span className="line-clamp-2 min-w-0 flex-1 leading-snug text-foreground/85">{noteBody}</span>
+    </button>
+  ) : null;
+
   const swatches = (
-    <div className={cn("flex items-center", sheet ? "gap-0.5" : "gap-1.5")} role="group" aria-label="Highlight colour">
-      {COLORS.map((c) => (
-        <button
-          key={c.key}
-          aria-label={`Highlight ${c.key}`}
-          aria-pressed={color === c.key}
-          onClick={() => toggleColor(c.key)}
-          className={cn(
-            "flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            sheet ? "h-11 w-11" : "h-7 w-7",
-          )}
-        >
-          <span
+    <div
+      className={cn("flex items-start", sheet ? "gap-1" : "items-center gap-1.5")}
+      role="group"
+      aria-label="Highlight colour"
+    >
+      {HIGHLIGHT_COLORS.map((c) => {
+        const tip = highlightColorTooltip(c.key, highlightKey);
+        const shortLabel = highlightColorLabel(c.key, highlightKey);
+        const btn = (
+          <button
+            key={c.key}
+            type="button"
+            aria-label={`Highlight ${tip}`}
+            aria-pressed={color === c.key}
+            title={tip}
+            onClick={() => toggleColor(c.key)}
             className={cn(
-              "block rounded-full border border-border transition-transform hover:scale-110",
-              sheet ? "h-8 w-8" : "h-6 w-6",
-              c.className,
-              color === c.key && "ring-2 ring-primary ring-offset-1 ring-offset-card",
+              "flex flex-col items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              sheet
+                ? anyNamedColor
+                  ? "min-h-11 min-w-[3.5rem] max-w-[4.75rem] gap-1 px-1 py-1"
+                  : "h-11 w-11 rounded-full"
+                : "h-7 w-7 rounded-full",
             )}
-          />
-        </button>
-      ))}
+          >
+            <span
+              className={cn(
+                "block shrink-0 rounded-full border border-border transition-transform hover:scale-110",
+                sheet ? "h-8 w-8" : "h-6 w-6",
+                c.className,
+                color === c.key && "ring-2 ring-primary ring-offset-1 ring-offset-card",
+              )}
+            />
+            {sheet && anyNamedColor && (
+              <span className="w-full truncate text-center text-[10px] leading-tight text-muted-foreground">
+                {shortLabel}
+              </span>
+            )}
+          </button>
+        );
+        return sheet ? (
+          btn
+        ) : (
+          <Tooltip key={c.key} label={tip}>
+            {btn}
+          </Tooltip>
+        );
+      })}
       {color && (
         <button
+          type="button"
           onClick={() => clearHighlight(ho, chapter, n)}
           className={cn(
             "ml-0.5 rounded px-2 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -1227,8 +1639,9 @@ function VerseActions({
   if (!sheet) {
     return (
       <>
-        <div className="mb-1.5 px-0.5 text-xs font-semibold text-muted-foreground">{heading}</div>
+        <div className="mb-1.5 flex items-center px-0.5 text-xs font-semibold text-muted-foreground">{heading}</div>
         {swatches}
+        {notePreview}
         <div className="mt-2 flex items-center gap-0.5 border-t border-border pt-2">
           {actions.map((a) => (
             <Tooltip key={a.key} label={a.label === "Ask" ? "Ask companion" : a.label}>
@@ -1262,6 +1675,7 @@ function VerseActions({
         </button>
       </div>
       {swatches}
+      {notePreview}
       <div className="mt-2 grid grid-cols-4 gap-1 border-t border-border pt-2 sm:grid-cols-7">
         {actions.map((a) => (
           <button
@@ -1281,38 +1695,79 @@ function VerseActions({
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Bottom sheet for a verse's actions on touch screens. It scrolls the tapped verse
- * clear of itself (so you can still see what you're acting on), closes on Esc or a
- * tap outside, and hands focus back to the verse.
+ * clear of itself (so you can still see what you're acting on), traps keyboard
+ * focus inside itself, closes on Esc or a tap outside, and hands focus back.
  */
 function VerseSheet({ n, onClose, children }: { n: number; onClose: () => void; children: (close: () => void) => ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
+  const prevFocus = useRef<HTMLElement | null>(null);
+
+  const restoreFocus = useCallback(() => {
+    // Do not steal focus if a follow-up dialog (NoteDialog / CaptureDialog) just opened.
+    if (document.querySelector('[role="dialog"]')) return;
+    const verseEl = document.getElementById(`rv-${n}`);
+    if (verseEl) {
+      verseEl.focus({ preventScroll: true });
+      return;
+    }
+    if (prevFocus.current && prevFocus.current.isConnected) {
+      prevFocus.current.focus({ preventScroll: true });
+    }
+  }, [n]);
 
   const close = useCallback(() => {
     onClose();
-    document.getElementById(`rv-${n}`)?.focus({ preventScroll: true });
-  }, [n, onClose]);
+    window.requestAnimationFrame(restoreFocus);
+  }, [onClose, restoreFocus]);
 
   useLayoutEffect(() => {
+    prevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const p = panel.current;
     const v = document.getElementById(`rv-${n}`);
     const sc = document.getElementById("reader-scroll");
-    if (!p || !v || !sc) return;
-    // Measure where the sheet will SETTLE: it is mid slide-up animation right now.
-    const limit = window.innerHeight - p.offsetHeight - 12;
-    const r = v.getBoundingClientRect();
-    const scTop = sc.getBoundingClientRect().top + 8;
-    if (r.bottom > limit) sc.scrollTop += Math.min(r.bottom - limit, r.top - scTop);
-    p.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    if (p && v && sc) {
+      // Measure where the sheet will SETTLE: it is mid slide-up animation right now.
+      const limit = window.innerHeight - p.offsetHeight - 12;
+      const r = v.getBoundingClientRect();
+      const scTop = sc.getBoundingClientRect().top + 8;
+      if (r.bottom > limit) sc.scrollTop += Math.min(r.bottom - limit, r.top - scTop);
+    }
+    p?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus({ preventScroll: true });
   }, [n]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         close();
+        return;
+      }
+      if (e.key === "Tab" && panel.current) {
+        const focusables = Array.from(panel.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (el) => el.offsetParent !== null,
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const current = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!current || current === first || !panel.current.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!current || current === last || !panel.current.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1325,6 +1780,7 @@ function VerseSheet({ n, onClose, children }: { n: number; onClose: () => void; 
       <div
         ref={panel}
         role="dialog"
+        aria-modal="true"
         aria-label="Verse actions"
         className="fixed inset-x-0 bottom-0 z-50 animate-sheet-up rounded-t-2xl border-t border-border bg-card px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl motion-reduce:animate-none"
       >
