@@ -10,7 +10,7 @@ free, open source, and built for everyday people who long to know God more.
 
 ### [**breadoflife.dev**](https://breadoflife.dev) · [Download](#-install-now) · [What's inside](#whats-inside)
 
-**Latest: v0.6.0** — **an open Bible beside your journal, living margins, and the Ebenezer Keepsake Book**.
+**Latest: v0.6.1** — **an open Bible beside your journal, living margins, and the Ebenezer Keepsake Book** (adds Linux AppImage + `.deb` + AUR bundles alongside Android, Windows, and macOS).
 - **Interactive Bible-reader verse picker & Open Bible + Journal desk:** browse chapters in full Merriweather serif inside the journal, select whole sections in one tap, stack passages across books, and insert them inline as hyperlinked passage quotes, inline quotes, or compact reference pills (with tap-to-preview in Read View). On desktop and unfolded foldables, open Scripture and your journal side by side.
 - **Living Bible margins & Threads:** see margin icons beside verses linked to your notes, prayers (emerald when answered), and journal entries, gathered in the study rail's **Mine** tab. Name your five highlight colours (e.g. *Promises*, *Praise*) and explore everything together in the new **Threads** commonplace book.
 - **Sanctuary mode & multi-verse capture:** press `F` (or tap the expand icon) for a distraction-free Reader's Bible, or drag across any range of verses to highlight, journal, pray, or memorise in one tap. Commentary now scrolls automatically to the verse you tap.
