@@ -243,3 +243,88 @@ test("account deletion racing with login or changePassword returns 401, never 50
   assert.equal(delRes2.status, 200);
   assert.equal(pwRes.status, 401, `changePassword after concurrent delete must be 401, got ${pwRes.status}`);
 });
+
+test("encrypted accounts reject plaintext upserts to personal tables while allowing ciphertext and tombstones", async () => {
+  const srv = await server();
+  const token = await account(srv, "enc-reject@x.org");
+  const t = Date.now();
+  const setCheck = await post(srv, "/push", {
+    deviceId: "d1",
+    changes: [{ table: "settings", id: "e2e.check", updatedAt: t, deleted: false, data: { key: "e2e.check", value: "cipher-check" } }],
+  }, token);
+  assert.equal(setCheck.status, 200);
+  assert.deepEqual(setCheck.data.rejected, []);
+
+  const r = await post(srv, "/push", {
+    deviceId: "d2",
+    changes: [
+      { table: "journal", id: "j-plain", updatedAt: t + 1, deleted: false, data: { id: "j-plain", body: "secret" } },
+      { table: "prayers", id: "p-plain", updatedAt: t + 1, deleted: false, data: { id: "p-plain", title: "secret" } },
+      { table: "notes", id: "n-plain", updatedAt: t + 1, deleted: false, data: { id: "n-plain", body: "secret" } },
+      { table: "journal", id: "j-enc", updatedAt: t + 1, deleted: false, data: { __enc: "Y2lwaGVy" } },
+      { table: "notes", id: "n-del", updatedAt: t + 1, deleted: true, data: null },
+    ],
+  }, token);
+  assert.equal(r.status, 200);
+  assert.deepEqual(
+    r.data.rejected.map((x) => [x.table, x.id, x.reason]),
+    [["journal", "j-plain", "plaintext"], ["prayers", "p-plain", "plaintext"], ["notes", "n-plain", "plaintext"]],
+  );
+  const rows = await serverRows(srv);
+  assert.ok(!rows.some((x) => x.id.endsWith("-plain")), "no plaintext stored on encrypted account");
+  assert.ok(rows.some((x) => x.tbl === "journal" && x.id === "j-enc"), "encrypted upsert stored");
+  assert.ok(rows.some((x) => x.tbl === "notes" && x.id === "n-del" && x.deleted === 1), "delete tombstone allowed");
+});
+
+test("e2e.check is first-writer-wins: a newer push with different ciphertext is rejected as stale with the winner", async () => {
+  const srv = await server();
+  const token = await account(srv, "e2e-race@x.org");
+  const t1 = Date.now();
+  const first = await post(srv, "/push", {
+    deviceId: "d1",
+    changes: [{ table: "settings", id: "e2e.check", updatedAt: t1, deleted: false, data: { key: "e2e.check", value: "check-A" } }],
+  }, token);
+  assert.deepEqual(first.data.rejected, []);
+
+  // Even with a strictly newer timestamp, a different e2e.check ciphertext is rejected as stale.
+  const second = await post(srv, "/push", {
+    deviceId: "d2",
+    changes: [{ table: "settings", id: "e2e.check", updatedAt: t1 + 10_000, deleted: false, data: { key: "e2e.check", value: "check-B" } }],
+  }, token);
+  assert.equal(second.status, 200);
+  assert.equal(second.data.rejected.length, 1);
+  assert.equal(second.data.rejected[0].reason, "stale");
+  assert.equal(second.data.rejected[0].current.data.value, "check-A");
+  const stored = (await serverRows(srv)).find((r) => r.tbl === "settings" && r.id === "e2e.check");
+  assert.equal(stored.data.value, "check-A", "winning e2e.check preserved");
+});
+
+test("concurrent password changes are atomic: only one succeeds and legacy rehash cannot revert a new password", async () => {
+  const srv = await server("current", { env: { SCRYPT_LOG_N: "16" } });
+  const t1 = await account(srv, "pw-race@x.org", "password123");
+  const t2 = (await post(srv, "/auth/login", { email: "pw-race@x.org", password: "password123" })).data.token;
+  const [c1, c2] = await Promise.all([
+    post(srv, "/auth/password", { current: "password123", next: "newpasswordA" }, t1),
+    post(srv, "/auth/password", { current: "password123", next: "newpasswordB" }, t2),
+  ]);
+  assert.deepEqual([c1.status, c2.status].sort((a, b) => a - b), [200, 401], "exactly one concurrent password change wins");
+
+  // Upgrade a v0.4.0 legacy hash and race login (legacy rehash) against changePassword.
+  const old = await server("v0.4.0");
+  const oldTok = (await post(old, "/auth/signup", { email: "leg@x.org", password: "password123" })).data.token;
+  await old.stop();
+  const upgraded = await server("current", { dir: old.dir, env: { SCRYPT_LOG_N: "16" } });
+  const [pwRes, loginRes] = await Promise.all([
+    post(upgraded, "/auth/password", { current: "password123", next: "brandnewpass1" }, oldTok),
+    post(upgraded, "/auth/login", { email: "leg@x.org", password: "password123" }),
+  ]);
+  assert.equal(pwRes.status, 200);
+  // If login finished before changePassword, its token must now be revoked; if after, login returned 401.
+  if (loginRes.status === 200) {
+    assert.equal((await post(upgraded, "/pull", { since: 0 }, loginRes.data.token)).status, 401, "pre-change login token revoked");
+  } else {
+    assert.equal(loginRes.status, 401);
+  }
+  assert.equal((await post(upgraded, "/auth/login", { email: "leg@x.org", password: "password123" })).status, 401, "old password stays invalid");
+  assert.equal((await post(upgraded, "/auth/login", { email: "leg@x.org", password: "brandnewpass1" })).status, 200, "new password was not reverted by legacy rehash");
+});

@@ -197,10 +197,10 @@ export function parseReference(input: string): ParsedRef | null {
     } else if (x != null) r.verseEnd = num(x);
   }
   if (!r) return null;
-  if (r.chapter < 1 || r.chapter > max) return null;
-  if (r.verse != null && r.verse < 1) return null;
-  if (r.verseEnd != null && r.verseEnd < 1) return null;
-  if (r.chapterEnd != null && (r.chapterEnd < r.chapter || r.chapterEnd > max)) return null;
+  if (!Number.isSafeInteger(r.chapter) || r.chapter < 1 || r.chapter > max) return null;
+  if (r.verse != null && (!Number.isSafeInteger(r.verse) || r.verse < 1)) return null;
+  if (r.verseEnd != null && (!Number.isSafeInteger(r.verseEnd) || r.verseEnd < 1)) return null;
+  if (r.chapterEnd != null && (!Number.isSafeInteger(r.chapterEnd) || r.chapterEnd < r.chapter || r.chapterEnd > max)) return null;
   if (r.verseEnd != null && r.verse != null && (r.chapterEnd == null || r.chapterEnd === r.chapter) && r.verseEnd < r.verse) return null;
   return r;
 }

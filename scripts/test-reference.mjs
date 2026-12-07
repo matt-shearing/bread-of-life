@@ -94,6 +94,8 @@ const BAD = [
   "love", "", "   ", "grace and peace", "John 30", "Ps 151", "Jude 2:1", "hello 3:16", "3:16",
   "John 3:0", "Gen 3-1", "jo 3:16", "ph 1",
   "John 3:16-4:0", "John 3:16-3:10", "Jude 3-0", "Jude 0-5", "Jude v 0", "Jude vv 5-3", "John v 5",
+  "John 3:9007199254740992", "John 3:1-9007199254740992", "Jude 9007199254740992", "Jude v 9007199254740992",
+  `John 3:${"9".repeat(400)}`,
 ];
 
 for (const [typed, label] of GOOD) {
@@ -150,6 +152,9 @@ test("parseOsis accepts valid chapter and verse strings and rejects malformed on
     "John.1.5 ",
     "NotABook.1.1",
     "John",
+    "John.3.9007199254740992",
+    "John.9007199254740992",
+    `John.3.${"9".repeat(400)}`,
   ]) {
     assert.equal(parseOsis(bad), null, `expected parseOsis(${JSON.stringify(bad)}) to be null`);
   }
