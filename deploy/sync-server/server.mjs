@@ -437,13 +437,23 @@ function push(account, body) {
 }
 
 async function changePassword(account, body) {
-  const check = await checkPassword(account, String(body.current ?? ""), { rehash: false });
+  const current = String(body.current ?? "");
+  const check = await checkPassword(account, current, { rehash: false });
   if (!check.ok) throw new HttpError(401, "current password is wrong");
   const next = String(body.next ?? "");
   if (next.length < 8 || next.length > 1024) throw new HttpError(400, "password must be 8 to 1024 characters");
   const nextHash = await hashPw(next);
-  const res = q.changePassword.run(nextHash, account.id, account.pwhash);
-  if (res.changes !== 1) throw new HttpError(401, "unauthorized");
+  let res = q.changePassword.run(nextHash, account.id, account.pwhash);
+  if (res.changes !== 1) {
+    // A concurrent legacy-hash login upgrade changes `pwhash` without bumping `token_version`.
+    // Re-verify against the upgraded hash once; real concurrent password changes bump `token_version` and still fail with 401.
+    const cur = q.accountById.get(account.id);
+    if (!cur || cur.token_version !== account.token_version) throw new HttpError(401, "unauthorized");
+    const recheck = await checkPassword(cur, current, { rehash: false });
+    if (!recheck.ok) throw new HttpError(401, "unauthorized");
+    res = q.changePassword.run(nextHash, account.id, cur.pwhash);
+    if (res.changes !== 1) throw new HttpError(401, "unauthorized");
+  }
   const fresh = q.accountById.get(account.id);
   if (!fresh || fresh.pwhash !== nextHash) throw new HttpError(401, "unauthorized");
   return { token: sign(fresh) };
