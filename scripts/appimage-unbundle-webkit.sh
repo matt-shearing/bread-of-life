@@ -102,6 +102,8 @@ if [ -z "$AIT" ]; then
 fi
 
 # ── repack (overwrite the original in place) ─────────────────────────────────
+# Newer continuous appimagetool releases reject 0700 dirs inside squashfs-root.
+chmod -R a+rX "$APPDIR"
 OUT="$WORK/out.AppImage"
 echo "appimage-unbundle-webkit: repacking with appimagetool"
 "$AIT" "$APPDIR" "$OUT"
