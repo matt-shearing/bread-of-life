@@ -30,8 +30,8 @@
 //! decoding cannot be caught this way: the decoding runs on cpal's callback thread, and
 //! `catch_unwind` does nothing under `panic = "abort"`.
 
-use std::io::Cursor;
-use std::path::PathBuf;
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -50,6 +50,8 @@ const TICK: Duration = Duration::from_millis(50);
 
 /// Cap downloaded audio in memory so a misbehaving server cannot OOM the desktop app.
 const MAX_AUDIO_BYTES: usize = 150 * 1024 * 1024;
+/// Cap local audio files in memory so a huge or special file cannot OOM the desktop app.
+const MAX_LOCAL_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
 /// Network timeouts for remote narration streams so a stalled host never hangs forever.
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,16 +60,22 @@ const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Cmd {
     /// A new track is being fetched: silence the current one now, not when it arrives.
-    Unload,
+    Unload {
+        generation: u64,
+        title: String,
+        artist: String,
+    },
     /// Decode `bytes` and queue them, paused, seeked to `start_sec`.
     Load {
         bytes: Vec<u8>,
         start_sec: f64,
         generation: u64,
     },
-    /// The fetch for `generation` failed: release any open audio sink and clear MPRIS.
+    /// The fetch for `generation` failed: record the error (only if still current),
+    /// release any open audio sink, and clear MPRIS.
     Fail {
         generation: u64,
+        message: String,
     },
     Play,
     Pause,
@@ -97,8 +105,22 @@ struct Shared {
 impl Shared {
     fn set_error(&self, message: impl Into<String>) {
         *self.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(message.into());
-        self.loading.store(false, Ordering::Relaxed);
-        self.playing.store(false, Ordering::Relaxed);
+        self.loading.store(false, Ordering::SeqCst);
+        self.playing.store(false, Ordering::SeqCst);
+    }
+
+    /// Record an error only if `generation` is still the active generation.
+    /// Synchronizes on `self.error` with `desktop_audio_load` / `desktop_audio_stop` so a
+    /// stale failure can never overwrite a newer load's cleared error or `loading = true`.
+    fn set_error_if_current(&self, generation: u64, message: impl Into<String>) -> bool {
+        let mut err = self.error.lock().unwrap_or_else(|p| p.into_inner());
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        *err = Some(message.into());
+        self.loading.store(false, Ordering::SeqCst);
+        self.playing.store(false, Ordering::SeqCst);
+        true
     }
 }
 
@@ -108,6 +130,9 @@ pub struct DesktopAudio {
     shared: Arc<Shared>,
     tx: Mutex<Option<Sender<Cmd>>>,
     media: Arc<MediaKeys>,
+    /// Active background fetch task (paired with its generation), aborted immediately
+    /// when superseded by a newer `load` or `stop`.
+    fetch_task: Mutex<Option<(u64, tauri::async_runtime::JoinHandle<()>)>>,
 }
 
 impl DesktopAudio {
@@ -116,7 +141,26 @@ impl DesktopAudio {
             shared: Arc::default(),
             tx: Mutex::new(None),
             media: Arc::new(MediaKeys::new(app)),
+            fetch_task: Mutex::new(None),
         }
+    }
+
+    fn replace_fetch_task(
+        &self,
+        generation: u64,
+        handle: Option<tauri::async_runtime::JoinHandle<()>>,
+    ) {
+        let mut slot = self.fetch_task.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((prev_gen, prev_handle)) = slot.as_ref() {
+            if *prev_gen > generation {
+                if let Some(h) = handle {
+                    h.abort();
+                }
+                return;
+            }
+            prev_handle.abort();
+        }
+        *slot = handle.map(|h| (generation, h));
     }
 
     /// The audio thread's inbox, starting the thread on first use so a session that never
@@ -172,12 +216,19 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, media: Arc<MediaKeys>) {
         };
         let mut seeked = false;
         match msg {
-            Ok(Cmd::Unload) => {
+            Ok(Cmd::Unload {
+                generation,
+                title,
+                artist,
+            }) => {
                 active = false;
                 if let Some(p) = player.take() {
                     p.stop();
                 }
                 shared.playing.store(false, Ordering::Relaxed);
+                if generation == shared.generation.load(Ordering::SeqCst) {
+                    media.track(&title, &artist);
+                }
             }
             Ok(Cmd::Load {
                 bytes,
@@ -191,16 +242,30 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, media: Arc<MediaKeys>) {
                 shared.playing.store(false, Ordering::Relaxed);
                 match load_track(&mut sink, &mut player, bytes, start_sec) {
                     Ok(duration_ms) => {
+                        let still_current = {
+                            let mut err = shared.error.lock().unwrap_or_else(|p| p.into_inner());
+                            if shared.generation.load(Ordering::SeqCst) == generation {
+                                *err = None;
+                                shared.duration_ms.store(duration_ms, Ordering::Relaxed);
+                                shared
+                                    .position_ms
+                                    .store(secs_to_ms(start_sec), Ordering::Relaxed);
+                                shared.ended.store(false, Ordering::Relaxed);
+                                shared.loading.store(false, Ordering::SeqCst);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if !still_current {
+                            if let Some(p) = player.take() {
+                                p.stop();
+                            }
+                            continue;
+                        }
                         if let Some(p) = &player {
                             p.set_volume(volume as rodio::Float);
                         }
-                        shared.duration_ms.store(duration_ms, Ordering::Relaxed);
-                        shared
-                            .position_ms
-                            .store(secs_to_ms(start_sec), Ordering::Relaxed);
-                        shared.ended.store(false, Ordering::Relaxed);
-                        shared.loading.store(false, Ordering::Relaxed);
-                        *shared.error.lock().unwrap_or_else(|p| p.into_inner()) = None;
                         active = true;
                         media.duration(Duration::from_millis(duration_ms));
                         if shared.want_play.load(Ordering::SeqCst) {
@@ -213,13 +278,17 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, media: Arc<MediaKeys>) {
                         // Close the device too: the next load opens whatever is there then.
                         player = None;
                         sink = None;
-                        shared.set_error(e);
-                        media.track("", "");
+                        if shared.set_error_if_current(generation, e) {
+                            media.track("", "");
+                        }
                     }
                 }
             }
-            Ok(Cmd::Fail { generation }) => {
-                if generation != shared.generation.load(Ordering::SeqCst) {
+            Ok(Cmd::Fail {
+                generation,
+                message,
+            }) => {
+                if !shared.set_error_if_current(generation, message) {
                     continue; // superseded by a newer load or stop
                 }
                 active = false;
@@ -228,7 +297,6 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, media: Arc<MediaKeys>) {
                 }
                 // Release any previously open device and clear stale MPRIS metadata.
                 sink = None;
-                shared.playing.store(false, Ordering::Relaxed);
                 shared.position_ms.store(0, Ordering::Relaxed);
                 shared.duration_ms.store(0, Ordering::Relaxed);
                 media.track("", "");
@@ -481,6 +549,44 @@ enum Origin {
     Local(PathBuf),
 }
 
+fn validate_local_path(path: PathBuf) -> Result<PathBuf, String> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("invalid local audio path: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn read_local_file_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("invalid local audio path: {}", path.display()));
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("cannot read {}: not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "audio file exceeds {} MiB limit",
+            max_bytes >> 20
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(64 << 20) as usize);
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "audio file exceeds {} MiB limit",
+            max_bytes >> 20
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Work out what a track URL actually points at.
 ///
 /// Narration URLs are plain `https://`. Local Missler files reach us as the asset URLs
@@ -496,18 +602,20 @@ fn resolve(raw: &str) -> Result<Origin, String> {
         "https://asset.localhost/",
     ] {
         if let Some(rest) = url.strip_prefix(prefix) {
-            return Ok(Origin::Local(decode_path(rest)));
+            return Ok(Origin::Local(validate_local_path(decode_path(rest))?));
         }
     }
     if let Some(rest) = url.strip_prefix("file://") {
         // file:///abs/path — the host is empty, so the leading slash of the path remains.
-        return Ok(Origin::Local(decode_path(rest.trim_start_matches("localhost"))));
+        return Ok(Origin::Local(validate_local_path(decode_path(
+            rest.trim_start_matches("localhost"),
+        ))?));
     }
     if url.starts_with("http://") || url.starts_with("https://") {
         return Ok(Origin::Remote(url.to_string()));
     }
     if url.starts_with('/') {
-        return Ok(Origin::Local(PathBuf::from(url)));
+        return Ok(Origin::Local(validate_local_path(PathBuf::from(url))?));
     }
     Err(format!("unsupported audio URL: {url}"))
 }
@@ -535,16 +643,19 @@ fn decode_path(encoded: &str) -> PathBuf {
 /// It has to name itself: reqwest sends no User-Agent by default, and the BSB narration
 /// CDN answers 403 to a request without one. The webview never hit this because WebKit
 /// sends a browser User-Agent of its own.
-fn http() -> &'static tauri_plugin_http::reqwest::Client {
-    static CLIENT: OnceLock<tauri_plugin_http::reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
+fn http() -> Result<&'static tauri_plugin_http::reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<tauri_plugin_http::reqwest::Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
         tauri_plugin_http::reqwest::Client::builder()
             .user_agent(concat!("bread-of-life/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .read_timeout(HTTP_READ_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| tauri_plugin_http::reqwest::Client::new())
-    })
+            .map_err(|e| format!("cannot initialize HTTP client: {e}"))
+    }) {
+        Ok(client) => Ok(client),
+        Err(e) => Err(e.clone()),
+    }
 }
 
 /// Why a fetch did not produce a track.
@@ -560,18 +671,28 @@ enum Fetch {
 async fn read_bytes(url: &str, still_wanted: impl Fn() -> bool) -> Result<Vec<u8>, Fetch> {
     match resolve(url).map_err(Fetch::Failed)? {
         Origin::Local(path) => {
+            let path = validate_local_path(path).map_err(Fetch::Failed)?;
             let p = path.clone();
-            tauri::async_runtime::spawn_blocking(move || std::fs::read(&p))
-                .await
-                .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display())))?
-                .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display())))
+            tauri::async_runtime::spawn_blocking(move || {
+                read_local_file_capped(&p, MAX_LOCAL_AUDIO_BYTES)
+            })
+            .await
+            .map_err(|e| Fetch::Failed(format!("cannot read {}: {e}", path.display())))?
+            .map_err(Fetch::Failed)
         }
         Origin::Remote(url) => {
-            let mut response = http()
+            if !still_wanted() {
+                return Err(Fetch::Superseded);
+            }
+            let client = http().map_err(Fetch::Failed)?;
+            let mut response = client
                 .get(&url)
                 .send()
                 .await
                 .map_err(|e| Fetch::Failed(format!("cannot fetch audio: {e}")))?;
+            if !still_wanted() {
+                return Err(Fetch::Superseded);
+            }
             if !response.status().is_success() {
                 return Err(Fetch::Failed(format!("audio request failed: HTTP {}", response.status())));
             }
@@ -639,24 +760,32 @@ pub fn desktop_audio_load(
     let start_sec = start_sec.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
     let shared = state.shared.clone();
 
-    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    shared.loading.store(true, Ordering::Relaxed);
-    shared.ended.store(false, Ordering::Relaxed);
-    shared.playing.store(false, Ordering::Relaxed);
-    shared.want_play.store(false, Ordering::SeqCst);
-    shared.duration_ms.store(0, Ordering::Relaxed);
-    shared
-        .position_ms
-        .store(secs_to_ms(start_sec), Ordering::Relaxed);
-    *shared.error.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    state
-        .media
-        .track(title.as_deref().unwrap_or(""), artist.as_deref().unwrap_or(""));
+    let generation = {
+        let mut err = shared.error.lock().unwrap_or_else(|p| p.into_inner());
+        let gen = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *err = None;
+        shared.loading.store(true, Ordering::SeqCst);
+        shared.ended.store(false, Ordering::Relaxed);
+        shared.playing.store(false, Ordering::Relaxed);
+        shared.want_play.store(false, Ordering::SeqCst);
+        shared.duration_ms.store(0, Ordering::Relaxed);
+        shared
+            .position_ms
+            .store(secs_to_ms(start_sec), Ordering::Relaxed);
+        gen
+    };
 
-    let Some(tx) = state.sender() else { return };
+    let Some(tx) = state.sender() else {
+        state.replace_fetch_task(generation, None);
+        return;
+    };
     // The current track stops now; the new one plays when its bytes are here.
-    let _ = tx.send(Cmd::Unload);
-    tauri::async_runtime::spawn(async move {
+    let _ = tx.send(Cmd::Unload {
+        generation,
+        title: title.unwrap_or_default(),
+        artist: artist.unwrap_or_default(),
+    });
+    let handle = tauri::async_runtime::spawn(async move {
         let current = || shared.generation.load(Ordering::SeqCst) == generation;
         match read_bytes(&url, current).await {
             Ok(bytes) if current() => {
@@ -667,14 +796,19 @@ pub fn desktop_audio_load(
                 });
             }
             Ok(_) | Err(Fetch::Superseded) => {} // a newer load won the race
-            Err(Fetch::Failed(e)) => {
+            Err(Fetch::Failed(message)) => {
                 if current() {
-                    shared.set_error(e);
-                    let _ = tx.send(Cmd::Fail { generation });
+                    // Report errors ONLY via the audio thread so generation checks,
+                    // error state, sink teardown and MPRIS cleanup stay atomic.
+                    let _ = tx.send(Cmd::Fail {
+                        generation,
+                        message,
+                    });
                 }
             }
         }
     });
+    state.replace_fetch_task(generation, Some(handle));
 }
 
 /// Play, now or as soon as the loading track is ready.
@@ -716,9 +850,15 @@ fn volume_from_webview(volume: f64) -> Option<f32> {
 #[tauri::command]
 pub fn desktop_audio_stop(state: State<'_, DesktopAudio>) {
     let shared = &state.shared;
-    shared.generation.fetch_add(1, Ordering::SeqCst);
-    shared.want_play.store(false, Ordering::SeqCst);
-    shared.loading.store(false, Ordering::Relaxed);
+    let generation = {
+        let mut err = shared.error.lock().unwrap_or_else(|p| p.into_inner());
+        let gen = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *err = None;
+        shared.want_play.store(false, Ordering::SeqCst);
+        shared.loading.store(false, Ordering::SeqCst);
+        gen
+    };
+    state.replace_fetch_task(generation, None);
     state.send(Cmd::Stop);
 }
 
@@ -864,5 +1004,53 @@ mod tests {
             Origin::Remote(u) => assert_eq!(u, "https://example.test/JHN/1/audio/david.mp3"),
             _ => panic!("expected a remote URL"),
         }
+    }
+
+    #[test]
+    fn rejects_parent_dir_traversal_in_local_urls() {
+        for bad in [
+            "asset://localhost/%2Ftmp%2F..%2Fetc%2Fpasswd",
+            "file:///tmp/../etc/passwd",
+            "/tmp/../etc/passwd",
+        ] {
+            assert!(resolve(bad).is_err(), "must reject {bad}");
+        }
+    }
+
+    #[test]
+    fn local_file_reader_enforces_size_cap_and_rejects_traversal() {
+        assert!(read_local_file_capped(Path::new("/tmp/../etc/passwd"), 1024).is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bol-desktop-audio-cap-{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, vec![0u8; 64]).unwrap();
+        assert_eq!(read_local_file_capped(&tmp, 64).unwrap().len(), 64);
+        assert!(read_local_file_capped(&tmp, 32).is_err());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn stale_generation_error_cannot_overwrite_newer_load() {
+        let shared = Shared::default();
+        shared.generation.store(2, Ordering::SeqCst);
+        shared.loading.store(true, Ordering::SeqCst);
+
+        assert!(!shared.set_error_if_current(1, "stale error"));
+        assert!(shared.error.lock().unwrap().is_none());
+        assert!(shared.loading.load(Ordering::SeqCst));
+
+        assert!(shared.set_error_if_current(2, "current error"));
+        assert_eq!(
+            shared.error.lock().unwrap().as_deref(),
+            Some("current error")
+        );
+        assert!(!shared.loading.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn fallible_http_client_initializes_cleanly() {
+        assert!(http().is_ok());
     }
 }

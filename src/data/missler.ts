@@ -198,25 +198,25 @@ async function readJson<T>(rel: string): Promise<T | null> {
   }
 }
 
-/** Absolute URL for an audio file. In Tauri this is an `asset:` URL; in the browser
+/** Absolute URL for an audio file from already-validated relative path segments.
+ *  In Tauri this is an `asset:` (desktop) or `file:` (Android) URL; in the browser
  *  it's the symlinked public path. `startSec` becomes a media-fragment start hint. */
-async function assetUrl(rel: string, startSec: number): Promise<string> {
-  const frag = startSec > 0 ? `#t=${Math.round(startSec)}` : "";
+async function assetUrl(segs: string[], startSec: number): Promise<string> {
+  const frag = Number.isFinite(startSec) && startSec > 0 ? `#t=${Math.round(startSec)}` : "";
   if (isTauri) {
     const libPath = await getMisslerLibraryPath();
     const { join } = await import("@tauri-apps/api/path");
-    const abs = await join(libPath, rel);
+    const abs = await join(libPath, ...segs);
     // Android plays via the native ExoPlayer, which CANNOT read Tauri's asset://
     // scheme (that only resolves inside the webview) — hand it a file:// URI it can
     // open directly (all-files access covers the /storage path). The #t= start hint
     // is split off and applied as a seek by the native engine (ExoPlayer takes the
-    // URI literally). Desktop plays via the HTML5 <audio> element, where asset:// +
-    // the media fragment are correct.
+    // URI literally). Desktop plays via Rust (desktop_audio.rs), which resolves asset://.
     if (isAndroid) return `file://${encodeURI(abs)}${frag}`;
     const { convertFileSrc } = await import("@tauri-apps/api/core");
     return convertFileSrc(abs) + frag;
   }
-  return encodeURI(`${import.meta.env.BASE_URL}missler-library/${rel}`) + frag;
+  return `${import.meta.env.BASE_URL}missler-library/${segs.map(encodeURIComponent).join("/")}${frag}`;
 }
 
 /* --------------------------------- caching --------------------------------- */
@@ -325,11 +325,16 @@ export async function importLibrary(
 
   // 1) The index is the source of truth for the work list — fetch it FIRST so a
   //    wrong URL or an un-served folder fails immediately with a clear message.
+  //    Keep the exact validated bytes so we write what we checked (no TOCTOU re-fetch).
+  const prefetched = new Map<string, Uint8Array>();
+  const decoder = new TextDecoder();
   let index: Library;
   try {
     const res = await httpFetch(`${base}/missler-library.json`);
     if (!res.ok) throw new Error(`server responded ${res.status}`);
-    index = JSON.parse(await res.text()) as Library;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    index = JSON.parse(decoder.decode(buf)) as Library;
+    prefetched.set("missler-library.json", buf);
   } catch (e) {
     throw new Error(
       `Couldn't read missler-library.json from ${base} — check the URL and that the folder is being served. (${String(e)})`,
@@ -340,35 +345,49 @@ export async function importLibrary(
     throw new Error("That URL served a file, but it isn't a valid missler-library.json.");
   }
 
-  // 2) Build the work list: index + audio-index + per-book commentary + audio.
-  const work: string[] = ["missler-library.json", "audio-index.json"];
+  // 2) Build the work list: index + validated audio-index (if present) + per-book commentary + audio.
+  //    Validate audio-index.json even on commentary-only imports and reuse its exact fetched bytes.
+  const work: string[] = ["missler-library.json"];
+  const audioPaths: string[] = [];
+  const audioRes = await httpFetch(`${base}/audio-index.json`);
+  if (audioRes.ok) {
+    const audioBuf = new Uint8Array(await audioRes.arrayBuffer());
+    let audio: unknown;
+    try {
+      audio = JSON.parse(decoder.decode(audioBuf));
+    } catch (e) {
+      throw new Error(`Invalid audio-index.json from ${base}: ${String(e)}`, { cause: e });
+    }
+    if (!audio || typeof audio !== "object" || Array.isArray(audio)) {
+      throw new Error("That URL served an audio-index.json, but it isn't a valid JSON object.");
+    }
+    const paths = new Set<string>();
+    for (const sessions of Object.values(audio as AudioIndex)) {
+      if (!Array.isArray(sessions)) {
+        throw new Error("Invalid audio-index.json: expected a list of sessions per chapter.");
+      }
+      for (const s of sessions) {
+        validateLibraryRelPath(s?.path);
+        paths.add(s.path);
+      }
+    }
+    prefetched.set("audio-index.json", audioBuf);
+    work.push("audio-index.json");
+    if (opts?.audio !== false) {
+      for (const p of paths) audioPaths.push(p);
+    }
+  } else if (audioRes.status !== 404) {
+    throw new Error(`Download failed for audio-index.json (${audioRes.status}).`);
+  }
+
   for (const ho of Object.keys(index.books)) {
     if (!bookByHo(ho)) throw new Error(`Invalid book id in missler-library.json: ${ho}`);
     work.push(`commentary/${ho}.json`);
   }
-  if (opts?.audio !== false) {
-    let audio: AudioIndex | null = null;
-    try {
-      const res = await httpFetch(`${base}/audio-index.json`);
-      if (res.ok) audio = JSON.parse(await res.text()) as AudioIndex;
-    } catch {
-      /* no audio index → commentary-only import */
-    }
-    if (audio && typeof audio === "object" && !Array.isArray(audio)) {
-      const paths = new Set<string>();
-      for (const sessions of Object.values(audio)) {
-        if (!Array.isArray(sessions)) continue;
-        for (const s of sessions) {
-          validateLibraryRelPath(s?.path);
-          paths.add(s.path);
-        }
-      }
-      for (const p of paths) work.push(p);
-    }
-  }
+  for (const p of audioPaths) work.push(p);
 
-  // 3) Download sequentially, writing under appDataDir. Skip files already on
-  //    disk whose size matches the server's (resume after an interrupted run).
+  // 3) Write prefetched indexes and download remaining files sequentially under appDataDir.
+  //    Skip remote files already on disk whose size matches the server's (resume after interruption).
   const total = work.length;
   let done = 0;
   let bytes = 0;
@@ -376,8 +395,18 @@ export async function importLibrary(
     const segs = validateLibraryRelPath(rel);
     onProgress(done, total, rel);
     const dest = await join(root, ...segs);
-    const url = `${base}/${segs.map(encodeURIComponent).join("/")}`;
 
+    const cached = prefetched.get(rel);
+    if (cached) {
+      if (segs.length > 1) await mkdir(await join(root, ...segs.slice(0, -1)), { recursive: true });
+      else await mkdir(root, { recursive: true });
+      await writeFile(dest, cached);
+      bytes += cached.byteLength;
+      done++;
+      continue;
+    }
+
+    const url = `${base}/${segs.map(encodeURIComponent).join("/")}`;
     const local = (await exists(dest)) ? (await stat(dest)).size : null;
     if (local != null && local === (await remoteSize(httpFetch, url))) {
       done++;
@@ -461,12 +490,21 @@ export async function getMisslerAudio(ho: string, chapter: number): Promise<Reco
   const index = await loadAudioIndex();
   const sessions = index?.[toOsis(ho, chapter)];
   if (!sessions?.length) return {};
+  const valid: { segs: string[]; startSec: number }[] = [];
+  for (const s of sessions) {
+    try {
+      const segs = validateLibraryRelPath(s?.path);
+      valid.push({ segs, startSec: s.startSec });
+    } catch {
+      console.warn("missler: ignoring invalid audio path in audio-index.json", s?.path);
+    }
+  }
   const out: Record<string, string> = {};
-  const total = sessions.length;
+  const total = valid.length;
   for (let i = 0; i < total; i++) {
-    const s = sessions[i];
+    const { segs, startSec } = valid[i];
     const label = total > 1 ? `Missler ${i + 1}/${total}` : "Missler";
-    out[label] = await assetUrl(s.path, s.startSec);
+    out[label] = await assetUrl(segs, startSec);
   }
   return out;
 }
