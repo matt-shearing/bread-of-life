@@ -2,12 +2,11 @@ import { useSyncExternalStore } from "react";
 
 /**
  * Lightweight, localStorage-persisted store for pinned listening moments ("Pin this
- * moment" in Now Playing). Zero Dexie schema changes — pins are a short, transient
- * inbox of moments you want to revisit after a walk or commute (capped at 30).
+ * moment" in Now Playing). Zero Dexie schema changes — pins stay saved until the user
+ * dismisses or clears them.
  */
 
 export const AUDIO_PINS_KEY = "bol-audio-pins";
-export const MAX_AUDIO_PINS = 30;
 
 export interface AudioPin {
   id: string;
@@ -25,6 +24,10 @@ export type NewAudioPin = Omit<AudioPin, "id" | "createdAt"> & {
   id?: string;
   createdAt?: number;
 };
+
+export type AddAudioPinResult =
+  | { ok: true; pin: AudioPin }
+  | { ok: false; error: string };
 
 const EMPTY: AudioPin[] = [];
 let cache: AudioPin[] | null = null;
@@ -59,20 +62,24 @@ function readFromStorage(): AudioPin[] {
     if (!raw) return EMPTY;
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return EMPTY;
-    const valid = parsed.filter(isValidPin).slice(0, MAX_AUDIO_PINS);
+    const valid = parsed.filter(isValidPin);
     return valid.length ? valid : EMPTY;
   } catch {
     return EMPTY;
   }
 }
 
-function writeToStorage(pins: AudioPin[]): void {
-  if (typeof localStorage === "undefined") return;
+function writeToStorage(pins: AudioPin[]): { ok: true } | { ok: false; error: string } {
+  if (typeof localStorage === "undefined") {
+    return { ok: false, error: "Local storage is unavailable." };
+  }
   try {
     if (pins.length === 0) localStorage.removeItem(AUDIO_PINS_KEY);
     else localStorage.setItem(AUDIO_PINS_KEY, JSON.stringify(pins));
-  } catch {
-    /* private mode or quota full — in-memory cache still updates */
+    return { ok: true };
+  } catch (e) {
+    const error = e instanceof Error && e.message ? e.message : "Could not save pin.";
+    return { ok: false, error };
   }
 }
 
@@ -121,8 +128,8 @@ export function getAudioPins(): AudioPin[] {
   return cache;
 }
 
-/** Pin a listening moment (newest first, capped at MAX_AUDIO_PINS). */
-export function addAudioPin(input: NewAudioPin): AudioPin {
+/** Pin a listening moment (newest first). Persists to localStorage first; on failure leaves existing pins untouched. */
+export function addAudioPin(input: NewAudioPin): AddAudioPinResult {
   const now = input.createdAt ?? Date.now();
   const id = input.id ?? `${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const positionSec = Number.isFinite(input.positionSec) ? Math.max(0, Math.round(input.positionSec)) : 0;
@@ -140,11 +147,14 @@ export function addAudioPin(input: NewAudioPin): AudioPin {
     ...(input.note ? { note: input.note } : {}),
     createdAt: now,
   };
-  const next = [pin, ...getAudioPins().filter((p) => p.id !== id)].slice(0, MAX_AUDIO_PINS);
+  const next = [pin, ...getAudioPins().filter((p) => p.id !== id)];
+  const saved = writeToStorage(next);
+  if (!saved.ok) {
+    return { ok: false, error: saved.error };
+  }
   cache = next;
-  writeToStorage(next);
   emit();
-  return pin;
+  return { ok: true, pin };
 }
 
 /** Dismiss a single pinned moment by id. */
@@ -152,8 +162,9 @@ export function removeAudioPin(id: string): void {
   const cur = getAudioPins();
   const next = cur.filter((p) => p.id !== id);
   if (next.length === cur.length) return;
-  cache = next.length ? next : EMPTY;
-  writeToStorage(cache);
+  const target = next.length ? next : EMPTY;
+  if (!writeToStorage(target).ok) return;
+  cache = target;
   emit();
 }
 
@@ -164,8 +175,8 @@ export function clearAudioPins(): void {
     writeToStorage(EMPTY);
     return;
   }
+  if (!writeToStorage(EMPTY).ok) return;
   cache = EMPTY;
-  writeToStorage(EMPTY);
   emit();
 }
 

@@ -11,6 +11,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
+  AlertCircle,
   BookmarkPlus,
   BookOpen,
   Check,
@@ -649,7 +650,8 @@ function Scrubber() {
 }
 
 function PinMomentButton({ track }: { track: Track }) {
-  const [pinned, setPinned] = useState(false);
+  const [status, setStatus] = useState<"idle" | "pinned" | "error">("idle");
+  const [errorText, setErrorText] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -664,7 +666,7 @@ function PinMomentButton({ track }: { track: Track }) {
     const ch = await getChapter(track.ho, track.chapter).catch(() => null);
     const verseCount = ch ? verses(ch).length : 0;
     const estimatedVerse = estimateVerseFromProgress(currentTime, duration, verseCount);
-    addAudioPin({
+    const res = addAudioPin({
       ho: track.ho,
       chapter: track.chapter,
       label: track.title,
@@ -672,28 +674,51 @@ function PinMomentButton({ track }: { track: Track }) {
       durationSec: duration,
       estimatedVerse,
     });
-    setPinned(true);
     if (timerRef.current !== null) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setPinned(false), 2000);
+    if (res.ok) {
+      setStatus("pinned");
+      setErrorText(null);
+      timerRef.current = setTimeout(() => setStatus("idle"), 2000);
+    } else {
+      setStatus("error");
+      setErrorText(res.error);
+      timerRef.current = setTimeout(() => {
+        setStatus("idle");
+        setErrorText(null);
+      }, 4000);
+    }
   }
 
   return (
     <button
       onClick={() => void onPin()}
-      aria-label={pinned ? `Pinned ${track.title}` : `Pin this moment in ${track.title}`}
+      title={status === "error" ? (errorText ?? "Couldn’t save pin") : undefined}
+      aria-label={
+        status === "pinned"
+          ? `Pinned ${track.title}`
+          : status === "error"
+            ? "Couldn’t save pin"
+            : `Pin this moment in ${track.title}`
+      }
       className={cn(
         "inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11",
-        pinned
+        status === "pinned"
           ? "border-primary/50 bg-primary/15 text-primary-800 dark:text-primary-200"
-          : "border-border bg-card/70 text-foreground hover:border-primary/40 hover:bg-primary/5",
+          : status === "error"
+            ? "border-destructive/50 bg-destructive/10 text-destructive"
+            : "border-border bg-card/70 text-foreground hover:border-primary/40 hover:bg-primary/5",
       )}
     >
-      {pinned ? (
+      {status === "pinned" ? (
         <Check style={{ width: 15, height: 15 }} className="text-primary-700 dark:text-primary-300" strokeWidth={2.5} />
+      ) : status === "error" ? (
+        <AlertCircle style={{ width: 15, height: 15 }} className="text-destructive" />
       ) : (
         <BookmarkPlus style={{ width: 15, height: 15 }} className="text-primary-600 dark:text-primary-400" />
       )}
-      <span aria-live="polite">{pinned ? "Pinned ✓" : "Pin moment"}</span>
+      <span aria-live="polite">
+        {status === "pinned" ? "Pinned ✓" : status === "error" ? "Couldn’t save pin" : "Pin moment"}
+      </span>
     </button>
   );
 }
