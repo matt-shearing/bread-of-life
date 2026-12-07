@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bread of Life · A free, offline Bible app</title>
-  <meta name="description" content="A free, open-source Bible app for Android, Linux, Windows and macOS. Reading plans, commentary, audio, a journal and an answered-prayer log, all on your own device. No account, no ads, no tracking.">
+  <meta name="description" content="A free, open-source Bible app for Android, Linux, Windows and macOS. 16 free translations plus ESV, NLT, NASB & AMP with your own key, commentary, audio, an Open Bible + Journal desk, Threads commonplace book, and an answered-prayer keepsake — all offline on your own device. No account, no ads, no tracking.">
   <link rel="canonical" href="https://breadoflife.dev/">
   <meta name="theme-color" content="#fbf8f3" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
@@ -15,18 +15,18 @@
   <meta property="og:site_name" content="Bread of Life">
   <meta property="og:url" content="https://breadoflife.dev/">
   <meta property="og:title" content="Bread of Life · A free, offline Bible app">
-  <meta property="og:description" content="Read the Bible, keep your prayers and remember the answers. Free and open source, works offline, no account.">
+  <meta property="og:description" content="Read the Bible, journal beside open Scripture, keep your prayers and remember the answers. Free and open source, works offline, no account.">
   <meta property="og:image" content="https://breadoflife.dev/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The Bread of Life app showing John 15 beside Matthew Henry's commentary, with the Now Playing screen on a phone.">
+  <meta property="og:image:alt" content="The Bread of Life app showing John 15 with living margin notes and the study panel beside it, plus Now Playing on a phone.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="fonts/bol-serif-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script src="site.js" defer></script>
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Bread of Life","applicationCategory":"LifestyleApplication","operatingSystem":"Android, Linux, Windows, macOS","offers":{"@type":"Offer","price":"0","priceCurrency":"AUD"},"license":"https://opensource.org/license/mit","url":"https://breadoflife.dev/","downloadUrl":"https://github.com/matt-shearing/bread-of-life/releases/latest","softwareVersion":"0.4.0"}
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Bread of Life","applicationCategory":"LifestyleApplication","operatingSystem":"Android, Linux, Windows, macOS","offers":{"@type":"Offer","price":"0","priceCurrency":"AUD"},"license":"https://opensource.org/license/mit","url":"https://breadoflife.dev/","downloadUrl":"https://github.com/matt-shearing/bread-of-life/releases/latest","softwareVersion":"0.6.0"}
   </script>
 </head>
 <body>
@@ -39,7 +39,9 @@
       Bread of Life
     </a>
     <nav class="nav" aria-label="Main">
-      <a class="nav-hide" href="#reading">Features</a>
+      <a class="nav-hide" href="#reading">Reading</a>
+      <a class="nav-hide" href="#journal">Journal</a>
+      <a class="nav-hide" href="#prayer">Prayer</a>
       <a class="nav-hide" href="#privacy">Privacy</a>
       <a class="nav-hide" href="https://github.com/matt-shearing/bread-of-life">Source</a>
       <a class="nav-cta" href="#download">Download</a>
@@ -52,22 +54,22 @@
 <section class="hero" id="top" aria-labelledby="hero-title">
   <div class="wrap">
     <h1 id="hero-title"><span>Read the Bible.</span> <span>Keep your prayers.</span> <span>Remember the answers.</span></h1>
-    <p class="lede">Bread of Life is a free Bible app that works offline. Your reading plan, prayers and journal stay on your own phone or computer. There is no account, no advertising and nothing tracking you.</p>
+    <p class="lede">Bread of Life is a free, warm, offline-first Bible homebase. Your reading plans, margin notes, journal and answered-prayer record stay on your own phone or computer — no account, no advertising and nothing tracking you.</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#download">Download</a>
+      <a class="btn btn-primary" href="#download">Download free</a>
       <a class="btn btn-quiet" href="https://github.com/matt-shearing/bread-of-life">
         <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
         Source on GitHub
       </a>
     </div>
-    <p class="hero-meta"><span>Android, Linux, Windows and macOS</span><span>Version <span data-version>0.4.0</span></span><span>MIT licence</span></p>
+    <p class="hero-meta"><span>Android, Linux, Windows and macOS</span><span>Version <span data-version>0.6.0</span></span><span>MIT licence</span></p>
 
     <div class="hero-visual">
-      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/reader-dark-960.avif 960w, img/reader-dark-1600.avif 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/reader-dark-960.webp 960w, img/reader-dark-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source type="image/avif" srcset="img/reader-light-960.avif 960w, img/reader-light-1600.avif 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source type="image/webp" srcset="img/reader-light-960.webp 960w, img/reader-light-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><img src="img/reader-light-1600.webp" srcset="img/reader-light-960.webp 960w, img/reader-light-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw" width="1600" height="1000" alt="The Bible reader on a desktop computer, showing John 15 with verses 4 and 5 highlighted and Matthew Henry’s commentary open in the study panel beside it." loading="eager" fetchpriority="high" decoding="async"></picture></div>
-      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-nowplaying-dark-360.avif 360w, img/phone-nowplaying-dark-640.avif 640w" sizes="(min-width: 1260px) 284px, 24vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-nowplaying-dark-360.webp 360w, img/phone-nowplaying-dark-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw"><source type="image/avif" srcset="img/phone-nowplaying-light-360.avif 360w, img/phone-nowplaying-light-640.avif 640w" sizes="(min-width: 1260px) 284px, 24vw"><source type="image/webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw"><img src="img/phone-nowplaying-light-640.webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw" width="640" height="1421" alt="The Now Playing screen on a phone, playing Leviticus 10 from the day’s Bible-in-a-year reading, with the day’s four readings listed below." loading="lazy" decoding="async"></picture></div>
+      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/reader-dark-960.avif 960w, img/reader-dark-1600.avif 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/reader-dark-960.webp 960w, img/reader-dark-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source type="image/avif" srcset="img/reader-light-960.avif 960w, img/reader-light-1600.avif 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><source type="image/webp" srcset="img/reader-light-960.webp 960w, img/reader-light-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw"><img src="img/reader-light-1600.webp" srcset="img/reader-light-960.webp 960w, img/reader-light-1600.webp 1600w" sizes="(min-width: 1260px) 1040px, 88vw" width="1600" height="1000" alt="Bread of Life showing John 15 with highlighted verses, living margin icons for notes, prayers and journal entries, and the Mine study panel beside it." loading="eager" fetchpriority="high" decoding="async"></picture></div>
+      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-nowplaying-dark-360.avif 360w, img/phone-nowplaying-dark-640.avif 640w" sizes="(min-width: 1260px) 284px, 24vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-nowplaying-dark-360.webp 360w, img/phone-nowplaying-dark-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw"><source type="image/avif" srcset="img/phone-nowplaying-light-360.avif 360w, img/phone-nowplaying-light-640.avif 640w" sizes="(min-width: 1260px) 284px, 24vw"><source type="image/webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw"><img src="img/phone-nowplaying-light-640.webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="(min-width: 1260px) 284px, 24vw" width="640" height="1421" alt="The Now Playing screen on a phone, playing Leviticus 10 from the day’s Bible-in-a-year reading, with the day’s readings listed below." loading="lazy" decoding="async"></picture></div>
     </div>
     <div class="hero-phones">
-      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-guided-dark-360.avif 360w, img/phone-guided-dark-640.avif 640w" sizes="46vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-guided-dark-360.webp 360w, img/phone-guided-dark-640.webp 640w" sizes="46vw"><source type="image/avif" srcset="img/phone-guided-light-360.avif 360w, img/phone-guided-light-640.avif 640w" sizes="46vw"><source type="image/webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="46vw"><img src="img/phone-guided-light-640.webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="46vw" width="640" height="1421" alt="The guided reader on a phone, showing Leviticus 10 as the second of the day’s five readings." loading="lazy" decoding="async"></picture></div>
+      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-guided-dark-360.avif 360w, img/phone-guided-dark-640.avif 640w" sizes="46vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-guided-dark-360.webp 360w, img/phone-guided-dark-640.webp 640w" sizes="46vw"><source type="image/avif" srcset="img/phone-guided-light-360.avif 360w, img/phone-guided-light-640.avif 640w" sizes="46vw"><source type="image/webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="46vw"><img src="img/phone-guided-light-640.webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="46vw" width="640" height="1421" alt="The guided reader on a phone, showing Leviticus 10 as the second of the day’s readings." loading="lazy" decoding="async"></picture></div>
       <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-nowplaying-dark-360.avif 360w, img/phone-nowplaying-dark-640.avif 640w" sizes="46vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-nowplaying-dark-360.webp 360w, img/phone-nowplaying-dark-640.webp 640w" sizes="46vw"><source type="image/avif" srcset="img/phone-nowplaying-light-360.avif 360w, img/phone-nowplaying-light-640.avif 640w" sizes="46vw"><source type="image/webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="46vw"><img src="img/phone-nowplaying-light-640.webp" srcset="img/phone-nowplaying-light-360.webp 360w, img/phone-nowplaying-light-640.webp 640w" sizes="46vw" width="640" height="1421" alt="The Now Playing screen on a phone, playing Leviticus 10 with the day’s readings listed below." loading="lazy" decoding="async"></picture></div>
     </div>
   </div>
@@ -76,9 +78,9 @@
     <h2 class="visually-hidden">In short</h2>
     <ul role="list">
       <li><h3>Works offline</h3><p>The Berean Standard Bible, cross-references and Hebrew and Greek word study are built in. Read on a plane or in the bush.</p></li>
-      <li><h3>No account</h3><p>Install it and start reading. There is nothing to sign up for and no email to hand over.</p></li>
+      <li><h3>No account</h3><p>Install it and start reading. Nothing to sign up for, no email to hand over, and one-file JSON or Obsidian Markdown export any time.</p></li>
       <li><h3>No ads, no tracking</h3><p>No analytics, no advertising, no crash reporting. The app doesn’t report on you to anyone.</p></li>
-      <li><h3>Open source</h3><p>Every line is on GitHub under the MIT licence. Read it, build it yourself, or change it.</p></li>
+      <li><h3>Open source</h3><p>Every line is on GitHub under the MIT licence. Read it, build it yourself, or self-host your own sync server.</p></li>
     </ul>
   </div>
 </section>
@@ -87,20 +89,60 @@
   <div class="wrap split">
     <div class="copy prose">
       <span class="label">Reading and study</span>
-      <h2 id="reading-title">The commentaries sit beside the text</h2>
-      <p>Open the study panel and Matthew Henry, Jamieson-Fausset-Brown, Adam Clarke, John Gill, Keil and Delitzsch and Tyndale follow the chapter you are reading. Tap a verse for its cross-references, or look up the Hebrew or Greek word underneath the English.</p>
-      <p>Highlight a verse, write a note on it, or send it to your journal or prayer list without leaving the page.</p>
+      <h2 id="reading-title">Living margins, commentaries and a quiet reader</h2>
+      <p>Open the study panel and Matthew Henry, Jamieson-Fausset-Brown, Adam Clarke, John Gill, Keil and Delitzsch and Tyndale follow the exact verse you tap. Your own margin notes, linked prayers and journal reflections appear right beside the text in the <strong>Mine</strong> panel.</p>
+      <p>Select a single verse or drag across a whole passage to highlight, journal, pray or memorise in one tap. Or switch to <strong>Sanctuary mode</strong> to hide every toolbar and verse number for pure, unhurried reading.</p>
       <ul class="specs" role="list">
-        <li><b>Translations</b><span>Berean Standard Bible built in; World English, King James, American Standard and Young’s Literal downloaded when you first open them</span></li>
-        <li><b>Study</b><span>Six public-domain commentaries, 340,000 cross-references, Strong’s Greek and the Hebrew of the Westminster Leningrad Codex</span></li>
-        <li><b>Memorising</b><span>Memory Lane schedules verses for review with spaced repetition</span></li>
-        <li><b>Search</b><span>Full-text search across the whole Bible, and across your journal</span></li>
+        <li><b>Translations</b><span>BSB built in, 15 more free texts cached offline (WEB, KJV, NET, ASV, YLT, LSV…), plus ESV, NLT, NASB 2020 and AMP with your own free publisher key</span></li>
+        <li><b>Study</b><span>Six public-domain commentaries, 340,000 cross-references, Strong’s Greek and the Westminster Leningrad Codex Hebrew</span></li>
+        <li><b>Threads</b><span>Name your five highlight colours (e.g. Promises, Praise) and browse every matching highlight, note, journal entry and prayer in one commonplace book</span></li>
+        <li><b>Find fast</b><span>Type “jn 3:16” anywhere, press <strong>Ctrl+K</strong> to jump straight to a passage, and search the whole Bible alongside your journal, prayers and notes</span></li>
       </ul>
     </div>
     <figure class="reading-fig">
       <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-reader-dark-360.avif 360w, img/phone-reader-dark-640.avif 640w" sizes="300px"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-reader-dark-360.webp 360w, img/phone-reader-dark-640.webp 640w" sizes="300px"><source type="image/avif" srcset="img/phone-reader-light-360.avif 360w, img/phone-reader-light-640.avif 640w" sizes="300px"><source type="image/webp" srcset="img/phone-reader-light-360.webp 360w, img/phone-reader-light-640.webp 640w" sizes="300px"><img src="img/phone-reader-light-640.webp" srcset="img/phone-reader-light-360.webp 360w, img/phone-reader-light-640.webp 640w" sizes="300px" width="640" height="1421" alt="John 15 in the reader on a phone, with verses 4 and 5 highlighted." loading="lazy" decoding="async"></picture></div>
-      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/study-dark-960.avif 960w, img/study-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/study-dark-960.webp 960w, img/study-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/study-light-960.avif 960w, img/study-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/study-light-960.webp 960w, img/study-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/study-light-1600.webp" srcset="img/study-light-960.webp 960w, img/study-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1216" alt="John 15 in the reader. Verse 5 is selected, with a toolbar offering five highlight colours, a note, copy, journal and prayer; the study panel beside it lists cross-references for John 15:5." loading="lazy" decoding="async"></picture></div>
-      <figcaption>On a computer: John 15:5 selected, with its cross-references in the study panel.</figcaption>
+      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/threads-dark-960.avif 960w, img/threads-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/threads-dark-960.webp 960w, img/threads-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/threads-light-960.avif 960w, img/threads-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/threads-light-960.webp 960w, img/threads-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/threads-light-1600.webp" srcset="img/threads-light-960.webp 960w, img/threads-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1000" alt="The Threads commonplace book showing highlighted verses grouped by custom colour meanings such as Promises and Who God Is, with inline margin notes and Gather into journal." loading="lazy" decoding="async"></picture></div>
+      <figcaption>Threads: your personal commonplace book uniting named highlights, margin notes, journal reflections and prayers.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section tint" id="journal" aria-labelledby="journal-title">
+  <div class="wrap split flip">
+    <div class="copy prose">
+      <span class="label">Journalling</span>
+      <h2 id="journal-title">An open Bible beside your journal</h2>
+      <p>Write freely with drafts saved as you type. Whenever you want to weave scripture into a reflection, open the <strong>interactive Bible-reader verse picker</strong> to browse chapters, select whole sections in one tap, or stack passages from across the Bible.</p>
+      <p>On a computer or unfolded foldable, open the two-page <strong>Open Bible + Journal desk</strong>: read on the left, write on the right, and tap any verse or section to drop it straight into your entry as a hyperlinked passage quote, inline quote or compact pill.</p>
+      <ul class="specs" role="list">
+        <li><b>Three styles</b><span>Insert scripture as a serif passage quote, inline quote or clickable reference pill — tap any link later to preview the verses or jump to the chapter</span></li>
+        <li><b>Connected</b><span>Every inserted verse links back to that chapter’s Bible margin and exports cleanly to Markdown for Obsidian</span></li>
+        <li><b>Memory Lane</b><span>Memorise verses with spaced repetition, progressive hints (first letters → fill-in-the-blanks) and keyboard grading</span></li>
+      </ul>
+    </div>
+    <figure>
+      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/journal-desk-dark-960.avif 960w, img/journal-desk-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/journal-desk-dark-960.webp 960w, img/journal-desk-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/journal-desk-light-960.avif 960w, img/journal-desk-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/journal-desk-light-960.webp 960w, img/journal-desk-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/journal-desk-light-1600.webp" srcset="img/journal-desk-light-960.webp 960w, img/journal-desk-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1000" alt="The two-page Open Bible + Journal Desk showing John 15 on the left with Insert section buttons and a rich journal entry on the right with John 15:5 quoted inline." loading="lazy" decoding="async"></picture></div>
+      <figcaption>The Open Bible + Journal desk: tap a verse or section on the left to drop it hyperlinked into your reflection on the right.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="prayer" aria-labelledby="prayer-title">
+  <div class="wrap split">
+    <div class="copy prose">
+      <span class="label">Prayer and faithfulness</span>
+      <h2 id="prayer-title">Write down what you asked for, and what happened</h2>
+      <p>Keep a list of what you are praying about, add dated milestone updates as a season unfolds, and pray through today’s list one request at a time — with the actual words of your linked scripture promises right below each prayer.</p>
+      <p>When God answers, record how. At the end of a season or year, open the <strong>Ebenezer Keepsake Book</strong>: your answered prayers (with their update timelines), selected reflections, treasured verses and reading portrait laid out as a printable PDF or standalone keepsake file.</p>
+      <ul class="specs" role="list">
+        <li><b>Humane cadence</b><span>Set prayers to remind daily, weekly (e.g. Mondays for family) or monthly so long-term lists never become a guilt burden</span></li>
+        <li><b>On this day</b><span>See prayers answered and journal reflections written on this date in earlier years right on your dashboard</span></li>
+        <li><b>Keepsake export</b><span>Print to PDF, or export a self-contained typographic HTML book or Markdown archive to keep forever</span></li>
+      </ul>
+    </div>
+    <figure>
+      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/keepsake-dark-960.avif 960w, img/keepsake-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/keepsake-dark-960.webp 960w, img/keepsake-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/keepsake-light-960.avif 960w, img/keepsake-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/keepsake-light-960.webp 960w, img/keepsake-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/keepsake-light-1600.webp" srcset="img/keepsake-light-960.webp 960w, img/keepsake-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1000" alt="The Ebenezer Keepsake Book showing Lamentations 3:22-23, answered prayers with dated milestone updates along the way, and Print/PDF, HTML Book, and Markdown export buttons." loading="lazy" decoding="async"></picture></div>
+      <figcaption>The Ebenezer Keepsake Book: answered prayers with milestones along the way, ready to print or archive.</figcaption>
     </figure>
   </div>
 </section>
@@ -109,67 +151,45 @@
   <div class="wrap split flip">
     <div class="copy prose">
       <span class="label">Listening</span>
-      <h2 id="listening-title">Listen while you drive, walk or wash up</h2>
-      <p>Press play on any chapter and the narration carries on through the book and into the next, in the background with the screen off. Play a reading plan and it reads the day’s passages in order, ticking each one off as it finishes.</p>
-      <p>Spurgeon’s <em>Morning and Evening</em> has a Listen button too. All 732 readings are recorded in a British voice; without a connection, the app reads them with your phone’s own voice.</p>
+      <h2 id="listening-title">Listen while you drive, walk or wind down</h2>
+      <p>Press play on any chapter and the narration carries on through the book and into the next, in the background with the screen off. Play a reading plan and it reads the day’s passages in order, ticking each one off as it finishes, with a gentle <strong>sleep timer</strong> that fades out at night.</p>
+      <p>If a verse strikes you mid-walk, tap <strong>Pin moment</strong> without pausing playback — it waits quietly on your dashboard with a 15-second replay button so you can highlight or journal it once you sit down. On tablets and desktops, switch <strong>Now Playing</strong> to follow along in the chapter text.</p>
       <div class="aside-note">
-        <h3>Android Auto</h3>
-        <p>Bread of Life has its own icon in the car, with tabs for today’s reading, the Bible, the devotional and what you played recently. Say “play John 3” and it does. Chapters you finish in the car count towards your plan.</p>
+        <h3>Android Auto &amp; Spoken Devotionals</h3>
+        <p>Bread of Life has its own icon in the car, with tabs for today’s reading, the Bible, Spurgeon’s <em>Morning and Evening</em> (732 recorded readings, with offline phone-voice fallback) and recent chapters. Say “play John 3” and chapters finished in the car count towards your plan.</p>
       </div>
     </div>
     <figure>
       <div class="listen-visual">
-        <div class="phone fold"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/fold-nowplaying-dark-600.avif 600w, img/fold-nowplaying-dark-1000.avif 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/fold-nowplaying-dark-600.webp 600w, img/fold-nowplaying-dark-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source type="image/avif" srcset="img/fold-nowplaying-light-600.avif 600w, img/fold-nowplaying-light-1000.avif 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source type="image/webp" srcset="img/fold-nowplaying-light-600.webp 600w, img/fold-nowplaying-light-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><img src="img/fold-nowplaying-light-1000.webp" srcset="img/fold-nowplaying-light-600.webp 600w, img/fold-nowplaying-light-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw" width="1000" height="1058" alt="Now Playing on an unfolded Pixel Fold: the player on the left, the day’s four readings on the right with the first one playing." loading="lazy" decoding="async"></picture></div>
-        <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-devotional-dark-360.avif 360w, img/phone-devotional-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-devotional-dark-360.webp 360w, img/phone-devotional-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source type="image/avif" srcset="img/phone-devotional-light-360.avif 360w, img/phone-devotional-light-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source type="image/webp" srcset="img/phone-devotional-light-360.webp 360w, img/phone-devotional-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><img src="img/phone-devotional-light-640.webp" srcset="img/phone-devotional-light-360.webp 360w, img/phone-devotional-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw" width="640" height="1421" alt="Spurgeon’s Morning reading for 27 September on a phone, with the recording playing in the mini-player at the bottom." loading="lazy" decoding="async"></picture></div>
+        <div class="phone fold"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/fold-nowplaying-dark-600.avif 600w, img/fold-nowplaying-dark-1000.avif 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/fold-nowplaying-dark-600.webp 600w, img/fold-nowplaying-dark-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source type="image/avif" srcset="img/fold-nowplaying-light-600.avif 600w, img/fold-nowplaying-light-1000.avif 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><source type="image/webp" srcset="img/fold-nowplaying-light-600.webp 600w, img/fold-nowplaying-light-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw"><img src="img/fold-nowplaying-light-1000.webp" srcset="img/fold-nowplaying-light-600.webp 600w, img/fold-nowplaying-light-1000.webp 1000w" sizes="(max-width: 900px) 55vw, (min-width: 1260px) 420px, 34vw" width="1000" height="1058" alt="Now Playing on an unfolded Pixel Fold: the player on the left, the day’s readings on the right." loading="lazy" decoding="async"></picture></div>
+        <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-devotional-dark-360.avif 360w, img/phone-devotional-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-devotional-dark-360.webp 360w, img/phone-devotional-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source type="image/avif" srcset="img/phone-devotional-light-360.avif 360w, img/phone-devotional-light-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><source type="image/webp" srcset="img/phone-devotional-light-360.webp 360w, img/phone-devotional-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw"><img src="img/phone-devotional-light-640.webp" srcset="img/phone-devotional-light-360.webp 360w, img/phone-devotional-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 36vw, (min-width: 1260px) 270px, 22vw" width="640" height="1421" alt="Spurgeon’s Morning reading on a phone, with the recording playing in the mini-player at the bottom." loading="lazy" decoding="async"></picture></div>
       </div>
       <figcaption>Now Playing on an unfolded Pixel Fold, and the morning devotional read aloud on a phone.</figcaption>
     </figure>
   </div>
 </section>
 
-<section class="section" id="prayer" aria-labelledby="prayer-title">
+<section class="section" id="plans" aria-labelledby="plans-title">
   <div class="wrap split">
     <div class="copy prose">
-      <span class="label">Prayer</span>
-      <h2 id="prayer-title">Write down what you asked for, and what happened</h2>
-      <p>Keep a list of the things you are praying about and tap <strong>Prayed</strong> each time you pray for one. When a prayer is answered, mark it and write down how.</p>
-      <p>Over months the answered list becomes something you can scroll back through: dates, how long you prayed, and what came of it in your own words. The Faithfulness review lays it out as a single page to print or save as a PDF.</p>
-      <ul class="specs" role="list">
-        <li><b>Reminders</b><span>Flag a prayer and it shows on the dashboard each day until you have prayed for it</span></li>
-        <li><b>Journal links</b><span>Link a prayer to journal entries and verses, in both directions</span></li>
-      </ul>
-    </div>
-    <figure>
-      <div class="pair">
-        <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-answered-dark-360.avif 360w, img/phone-answered-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-answered-dark-360.webp 360w, img/phone-answered-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source type="image/avif" srcset="img/phone-answered-light-360.avif 360w, img/phone-answered-light-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source type="image/webp" srcset="img/phone-answered-light-360.webp 360w, img/phone-answered-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><img src="img/phone-answered-light-640.webp" srcset="img/phone-answered-light-360.webp 360w, img/phone-answered-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw" width="640" height="1421" alt="The Answered tab of the prayer list on a phone. Each answered prayer shows the date and a note on how it was answered." loading="lazy" decoding="async"></picture></div>
-        <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-faithfulness-dark-360.avif 360w, img/phone-faithfulness-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-faithfulness-dark-360.webp 360w, img/phone-faithfulness-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source type="image/avif" srcset="img/phone-faithfulness-light-360.avif 360w, img/phone-faithfulness-light-640.avif 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><source type="image/webp" srcset="img/phone-faithfulness-light-360.webp 360w, img/phone-faithfulness-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw"><img src="img/phone-faithfulness-light-640.webp" srcset="img/phone-faithfulness-light-360.webp 360w, img/phone-faithfulness-light-640.webp 640w" sizes="(max-width: 560px) 300px, (max-width: 900px) 44vw, (min-width: 1260px) 330px, 27vw" width="640" height="1421" alt="The Faithfulness review on a phone: a page headed “A Record of His Faithfulness” listing answered prayers by date, with a Save as PDF button." loading="lazy" decoding="async"></picture></div>
-      </div>
-      <figcaption>The Answered list, and the same prayers as a Faithfulness review ready to print.</figcaption>
-    </figure>
-  </div>
-</section>
-
-<section class="section tint" id="plans" aria-labelledby="plans-title">
-  <div class="wrap split flip">
-    <div class="copy prose">
-      <span class="label">Plans, devotionals and a journal</span>
+      <span class="label">Daily rhythm and history</span>
       <h2 id="plans-title">A reading plan you can’t fall behind on</h2>
-      <p>Choose from seven plans, from John in three weeks to the whole Bible in a year, or build your own from any range of books. Progress counts the chapters you have read, not the days on a calendar, so a missed week leaves no backlog.</p>
-      <p>The dashboard gathers the day in one place: the verse of the day, Spurgeon’s morning or evening reading, today’s passages, your streak and your prayers.</p>
+      <p>Choose from seven plans — from John in three weeks to the whole Bible in a year — or build your own from any range of books. Progress counts chapters read rather than calendar dates, so a busy week leaves no guilt or backlog.</p>
+      <p>Your <strong>Home</strong> screen gathers the day into one calm card — reading plan, prayers, devotional and any due memory verses — with gentle handoffs from one step to the next, and an interactive chapter map in <strong>Reading history</strong> showing every chapter you’ve read across all 66 books.</p>
       <ul class="specs" role="list">
-        <li><b>Reminders</b><span>At 2 pm and 8 pm by default. They stop once you have read, even if you read on another device</span></li>
-        <li><b>Devotionals</b><span>Spurgeon’s <em>Morning and Evening</em> and <em>Faith’s Checkbook</em></span></li>
-        <li><b>Journal</b><span>Formatted entries with tags, linked to the verses and prayers they are about</span></li>
+        <li><b>Quiet time</b><span>Start today’s rhythm in one tap, and flow smoothly from reading into reflection or prayer</span></li>
+        <li><b>Reminders</b><span>Daily reading reminders stop automatically once you have read, even if you read on another device</span></li>
+        <li><b>Devotionals</b><span>Spurgeon’s <em>Morning and Evening</em> and <em>Faith’s Checkbook</em>, with one-tap capture to your journal or prayers</span></li>
       </ul>
     </div>
     <div class="duo">
-      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/dashboard-dark-960.avif 960w, img/dashboard-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/dashboard-dark-960.webp 960w, img/dashboard-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/dashboard-light-960.avif 960w, img/dashboard-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/dashboard-light-960.webp 960w, img/dashboard-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/dashboard-light-1600.webp" srcset="img/dashboard-light-960.webp 960w, img/dashboard-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1000" alt="The dashboard on a desktop: verse of the day, Spurgeon’s morning reading with a Listen button, day 41 of a Bible-in-a-year plan, a 23-day reading streak and prayer counts." loading="lazy" decoding="async"></picture></div>
-      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-guided-dark-360.avif 360w, img/phone-guided-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-guided-dark-360.webp 360w, img/phone-guided-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source type="image/avif" srcset="img/phone-guided-light-360.avif 360w, img/phone-guided-light-640.avif 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source type="image/webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><img src="img/phone-guided-light-640.webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw" width="640" height="1421" alt="The guided reader on a phone, showing Leviticus 10 as the second of the day’s five readings." loading="lazy" decoding="async"></picture></div>
+      <div class="frame"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/dashboard-dark-960.avif 960w, img/dashboard-dark-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/dashboard-dark-960.webp 960w, img/dashboard-dark-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/avif" srcset="img/dashboard-light-960.avif 960w, img/dashboard-light-1600.avif 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><source type="image/webp" srcset="img/dashboard-light-960.webp 960w, img/dashboard-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw"><img src="img/dashboard-light-1600.webp" srcset="img/dashboard-light-960.webp 960w, img/dashboard-light-1600.webp 1600w" sizes="(min-width: 1260px) 690px, (min-width: 900px) 56vw, 92vw" width="1600" height="1000" alt="The dashboard on a desktop: Verse of the Day, Today card with Start quiet time, reading plan, prayer, devotional and Memory Lane rows over a warm countryside backdrop." loading="lazy" decoding="async"></picture></div>
+      <div class="phone"><picture class="x"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="img/phone-guided-dark-360.avif 360w, img/phone-guided-dark-640.avif 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source media="(prefers-color-scheme: dark)" type="image/webp" srcset="img/phone-guided-dark-360.webp 360w, img/phone-guided-dark-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source type="image/avif" srcset="img/phone-guided-light-360.avif 360w, img/phone-guided-light-640.avif 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><source type="image/webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw"><img src="img/phone-guided-light-640.webp" srcset="img/phone-guided-light-360.webp 360w, img/phone-guided-light-640.webp 640w" sizes="(max-width: 560px) 300px, (min-width: 1260px) 210px, 20vw" width="640" height="1421" alt="The guided reader on a phone, stepping cleanly through today’s reading plan." loading="lazy" decoding="async"></picture></div>
     </div>
   </div>
 </section>
 
-<section class="section" id="privacy" aria-labelledby="privacy-title">
+<section class="section tint" id="privacy" aria-labelledby="privacy-title">
   <div class="wrap">
     <div class="privacy-head">
       <span class="label">Your data</span>
@@ -177,50 +197,49 @@
     </div>
     <div class="privacy-grid">
       <div>
-        <h3>Stored locally</h3>
-        <p>Prayers, journal entries, notes, highlights and reading progress live in a database on your phone or computer. The app works completely without a network.</p>
+        <h3>Stored locally, easy to export</h3>
+        <p>Prayers, journal entries, notes, highlights and reading history live in a local database on your phone or computer. Back up everything to one JSON file, or export your journal, prayers and notes as Markdown ready for Obsidian.</p>
       </div>
       <div>
         <h3>Sync, if you want it</h3>
-        <p>Sync between devices is optional and off until you turn it on. Use the hosted sync server, or run your own: the server is a small open-source program in the same repository, set up with Docker.</p>
+        <p>Sync between devices is optional and off until you turn it on. Use the hosted sync service, or run your own: the server is a small open-source Node app in the same repository, set up with Docker.</p>
       </div>
       <div>
         <h3>Encrypted before it leaves</h3>
-        <p>Turn on end-to-end encryption and your journal, prayers and notes are encrypted on the device before they sync, so the sync server, hosted or your own, cannot read them. A 24-word recovery phrase unlocks them on your other devices.</p>
+        <p>Turn on end-to-end encryption and your journal, prayers, notes and synced Bible API keys are encrypted on your device (AES-256-GCM) before they sync. A 24-word recovery phrase unlocks them on your other devices.</p>
       </div>
       <div>
         <h3>What goes online</h3>
-        <p>Only what you ask for: a commentary or translation the first time you open it (then it is cached), audio narration, and the optional AI study helper, which talks to the provider you choose using your own key.</p>
+        <p>Only what you ask for: a commentary or translation the first time you open it (then cached), audio narration, and the optional AI study companion, which talks directly to the provider you choose using your own key (or local Ollama).</p>
       </div>
     </div>
   </div>
 </section>
 
-<section class="section tint" id="download" aria-labelledby="download-title">
+<section class="section" id="download" aria-labelledby="download-title">
   <div class="wrap">
     <div class="download-head">
       <div>
         <span class="label">Download</span>
         <h2 id="download-title">Free on every platform</h2>
       </div>
-      <p>Version <span data-version>0.4.0</span>. Every build comes from GitHub Actions and is attached to the <a href="https://github.com/matt-shearing/bread-of-life/releases/latest">GitHub release</a>.</p>
+      <p>Version <span data-version>0.6.0</span>. Every installer is built transparently by GitHub Actions and published on the <a href="https://github.com/matt-shearing/bread-of-life/releases/latest">latest GitHub release</a>.</p>
     </div>
 
     <div class="platforms">
       <article class="platform" data-os="android" aria-labelledby="dl-android">
         <span class="tag">For this device</span>
         <h3 id="dl-android">Android</h3>
-        <p>Install through Obtainium and it updates itself from each GitHub release. No store and no Google account needed. Or download the APK and install it yourself.</p>
+        <p>Install through Obtainium for automatic updates directly from GitHub — no store and no Google account needed. Or download the APK and install it directly.</p>
         <div class="actions">
           <a class="btn btn-primary btn-sm" href="https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/%7B%22id%22%3A%20%22com.breadoflife.app%22%2C%20%22url%22%3A%20%22https%3A%2F%2Fgithub.com%2Fmatt-shearing%2Fbread-of-life%22%2C%20%22author%22%3A%20%22matt-shearing%22%2C%20%22name%22%3A%20%22Bread%20of%20Life%22%2C%20%22additionalSettings%22%3A%20%22%7B%5C%22apkFilterRegEx%5C%22%3A%20%5C%22bread-of-life%5C%22%2C%20%5C%22invertAPKFilter%5C%22%3A%20false%7D%22%2C%20%22overrideSource%22%3A%20%22GitHub%22%7D">Add to Obtainium</a>
-          <a class="btn btn-quiet btn-sm" data-asset="apk" href="https://github.com/matt-shearing/bread-of-life/releases/latest">APK <span class="size" data-size="apk"></span></a>
+          <a class="btn btn-quiet btn-sm" data-asset="apk" href="https://github.com/matt-shearing/bread-of-life/releases/latest">Download APK <span class="size" data-size="apk"></span></a>
         </div>
         <details>
           <summary>How to install</summary>
           <ol>
-            <li>Install <a href="https://github.com/ImranR98/Obtainium">Obtainium</a> from F-Droid or its GitHub releases.</li>
-            <li>On your phone, tap <strong>Add to Obtainium</strong> above. Or in Obtainium choose <strong>Add App</strong> and paste <code>https://github.com/matt-shearing/bread-of-life</code>.</li>
-            <li>Obtainium installs the latest APK and checks for new releases.</li>
+            <li><strong>Direct APK:</strong> tap <strong>Download APK</strong> above, open the downloaded file, and allow installing from your browser.</li>
+            <li><strong>Auto-updates via Obtainium:</strong> install <a href="https://github.com/ImranR98/Obtainium">Obtainium</a>, then tap <strong>Add to Obtainium</strong> above (or paste <code>https://github.com/matt-shearing/bread-of-life</code>).</li>
           </ol>
           <p>Android Auto on GrapheneOS needs a one-time setup, described in <a href="https://github.com/matt-shearing/bread-of-life/blob/main/docs/MOBILE.md#android-auto">the mobile notes</a>.</p>
         </details>
@@ -250,7 +269,7 @@
       <article class="platform" data-os="windows" aria-labelledby="dl-windows">
         <span class="tag">For this device</span>
         <h3 id="dl-windows">Windows</h3>
-        <p>An installer for Windows 10 and 11, 64-bit.</p>
+        <p>A 64-bit installer for Windows 10 and 11.</p>
         <div class="actions">
           <a class="btn btn-primary btn-sm" data-asset="exe" href="https://github.com/matt-shearing/bread-of-life/releases/latest">Installer (.exe) <span class="size" data-size="exe"></span></a>
         </div>
@@ -279,11 +298,11 @@
         </details>
       </article>
     </div>
-    <p class="all-releases">Older versions and release notes are on the <a href="https://github.com/matt-shearing/bread-of-life/releases">releases page</a>. To build from source, see the <a href="https://github.com/matt-shearing/bread-of-life#run-it-from-source">README</a>.</p>
+    <p class="all-releases">Older versions and release notes are on the <a href="https://github.com/matt-shearing/bread-of-life/releases">releases page</a>. To run in a browser or build from source, see the <a href="https://github.com/matt-shearing/bread-of-life#run-it-from-source">README</a>.</p>
   </div>
 </section>
 
-<section class="section" id="credits" aria-labelledby="credits-title">
+<section class="section tint" id="credits" aria-labelledby="credits-title">
   <div class="wrap credits">
     <div class="credits-intro">
       <span class="label">Credits and licences</span>
@@ -296,7 +315,7 @@
       <div><dt>Hebrew text and morphology</dt><dd><a href="https://hb.openscriptures.org/">Open Scriptures Hebrew Bible</a> (Westminster Leningrad Codex), by Open Scriptures. Reformatted to JSON. <span class="lic"><a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></dd></div>
       <div><dt>Cross-references</dt><dd><a href="https://www.openbible.info/labs/cross-references/">OpenBible.info</a>, derived from the Treasury of Scripture Knowledge. Reformatted to JSON. <span class="lic"><a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></dd></div>
       <div><dt>Greek word tags and lexicon</dt><dd>Strong’s Concordance and the BSB word tags. <span class="lic">Public domain</span></dd></div>
-      <div><dt>Commentaries and other translations</dt><dd>Matthew Henry, Jamieson-Fausset-Brown, Clarke, Gill, Keil and Delitzsch, Tyndale; WEB, KJV, ASV and YLT, via HelloAO. <span class="lic">Public domain</span></dd></div>
+      <div><dt>Commentaries and other translations</dt><dd>Matthew Henry, Jamieson-Fausset-Brown, Clarke, Gill, Keil and Delitzsch, Tyndale; 15 free English translations via HelloAO, plus optional ESV, NLT and API.Bible with your own key. <span class="lic">Public domain / CC</span></dd></div>
       <div><dt>Spurgeon’s devotionals</dt><dd><em>Morning and Evening</em> and <em>Faith’s Checkbook</em>, from the <a href="https://www.ccel.org/">Christian Classics Ethereal Library</a>. Recordings made with the Kokoro-82M voice model (Apache 2.0). <span class="lic">Public domain</span></dd></div>
       <div><dt>Software and fonts</dt><dd>Tauri, React, Vite, Tailwind CSS, Radix UI, Dexie, Tiptap, Lucide (MIT, ISC, Apache 2.0). Inter, and Merriweather (subset here as “BoL Serif”). <span class="lic">SIL Open Font Licence</span></dd></div>
     </dl>
