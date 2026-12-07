@@ -29,6 +29,10 @@ private const val CACHE_DIR = "device-tts"
 /** Rendered readings kept in the cache; a reading is about 7 MB of 24 kHz WAV. */
 private const val KEEP_FILES = 4
 private const val LEAD_SILENCE_SEC = 0.25
+/** Cap WAV reads/writes so a corrupt or extreme file cannot OOM or overflow 32-bit RIFF sizes. */
+private const val MAX_WAV_BYTES = 128L * 1024L * 1024L
+private const val MAX_SILENCE_SEC = 30.0
+private const val MAX_SILENCE_BYTES = 16L * 1024L * 1024L
 /** How long `isAvailable` waits for an installed engine to start. */
 private const val AVAILABILITY_TIMEOUT_SEC = 5L
 
@@ -52,8 +56,8 @@ class SynthesizeArgs {
 
 /** The PCM layout of a WAV written by the TTS engine. */
 private data class WavFormat(val channels: Int, val sampleRate: Int, val bitsPerSample: Int) {
-    val blockAlign get() = channels * bitsPerSample / 8
-    val byteRate get() = sampleRate * blockAlign
+    val blockAlign: Long get() = channels.toLong() * bitsPerSample.toLong() / 8L
+    val byteRate: Long get() = sampleRate.toLong() * blockAlign
 }
 
 private class WavData(val format: WavFormat, val bytes: ByteArray)
@@ -161,9 +165,14 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private fun render(key: String, segments: List<SegmentArg>, lang: String, rate: Double): JSObject {
         val dir = File(appContext.cacheDir, CACHE_DIR).apply { mkdirs() }
         val out = File(dir, "$key.wav")
-        if (out.length() > 44) {
-            out.setLastModified(System.currentTimeMillis())
-            return result(out, readWav(out)?.let { durationOf(it) } ?: 0.0, null, true)
+        if (out.isFile && out.length() > 44L) {
+            val cachedWav = runCatching { readWav(out) }.getOrNull()
+            if (cachedWav != null && cachedWav.bytes.isNotEmpty()) {
+                out.setLastModified(System.currentTimeMillis())
+                return result(out, durationOf(cachedWav), null, true)
+            }
+            // Corrupt or unreadable cached WAV — drop it and re-synthesize.
+            out.delete()
         }
 
         val engine = engine()
@@ -203,11 +212,14 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
                 })
             }
             val fmt = format ?: throw IllegalStateException("The phone's voice produced no audio")
+            if (pcm.size().toLong() + 44L > MAX_WAV_BYTES) {
+                throw IllegalStateException("Rendered audio exceeds size limit")
+            }
             val tmp = File(dir, "$key.wav.part")
             writeWav(tmp, fmt, pcm.toByteArray())
             if (!tmp.renameTo(out)) throw IllegalStateException("Could not save the spoken reading")
             prune(dir)
-            return result(out, pcm.size().toDouble() / fmt.byteRate, voice?.name, false)
+            return result(out, pcm.size().toDouble() / fmt.byteRate.toDouble(), voice?.name, false)
         } finally {
             parts.deleteRecursively()
         }
@@ -320,25 +332,50 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
     /* ------------------------------------ WAV ------------------------------------ */
 
     private fun readWav(file: File): WavData? {
-        if (!file.exists() || file.length() < 12) return null
+        val fileLen = file.length()
+        if (!file.isFile || fileLen < 12L || fileLen > MAX_WAV_BYTES) return null
         val all = file.readBytes()
+        val totalLen = all.size.toLong()
+        if (totalLen < 12L) return null
         val bb = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
         if (String(all, 0, 4) != "RIFF" || String(all, 8, 4) != "WAVE") return null
-        var pos = 12
+        var pos = 12L
         var format: WavFormat? = null
-        while (pos + 8 <= all.size) {
-            val id = String(all, pos, 4)
-            val size = bb.getInt(pos + 4)
-            val body = pos + 8
+        while (pos + 8L <= totalLen) {
+            val posInt = pos.toInt()
+            val id = String(all, posInt, 4)
+            val size = bb.getInt(posInt + 4).toLong() and 0xFFFFFFFFL
+            val body = pos + 8L
             if (id == "fmt ") {
-                format = WavFormat(bb.getShort(body + 2).toInt(), bb.getInt(body + 4), bb.getShort(body + 14).toInt())
+                if (size < 16L || body + 16L > totalLen) return null
+                val bodyInt = body.toInt()
+                val channels = bb.getShort(bodyInt + 2).toInt() and 0xFFFF
+                val sampleRate = bb.getInt(bodyInt + 4)
+                val bitsPerSample = bb.getShort(bodyInt + 14).toInt() and 0xFFFF
+                if (channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0 || bitsPerSample % 8 != 0) return null
+                val fmt = WavFormat(channels, sampleRate, bitsPerSample)
+                if (
+                    fmt.blockAlign <= 0L ||
+                    fmt.blockAlign > Short.MAX_VALUE.toLong() ||
+                    fmt.byteRate <= 0L ||
+                    fmt.byteRate > Int.MAX_VALUE.toLong()
+                ) {
+                    return null
+                }
+                format = fmt
             } else if (id == "data" && format != null) {
                 // Some engines stream the file and leave the size at 0 or too large.
-                val len = if (size <= 0 || body + size > all.size) all.size - body else size
-                return WavData(format, all.copyOfRange(body, body + len - len % format.blockAlign))
+                val remaining = totalLen - body
+                val len = if (size == 0L || size > remaining) remaining else size
+                val alignedLen = len - (len % format.blockAlign)
+                val end = body + alignedLen
+                if (alignedLen < 0L || end > totalLen) return null
+                return WavData(format, all.copyOfRange(body.toInt(), end.toInt()))
             }
-            if (size < 0) return null
-            pos = body + size + (size and 1)
+            if (size > totalLen - body) return null
+            val nextPos = body + size + (size and 1L)
+            if (nextPos <= pos || nextPos > totalLen) return null
+            pos = nextPos
         }
         return null
     }
@@ -347,36 +384,59 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private fun trimSilence(wav: WavData): ByteArray {
         val f = wav.format
         if (f.bitsPerSample != 16) return wav.bytes
+        val blockAlign = f.blockAlign
+        if (blockAlign <= 0L) return ByteArray(0)
         val bb = ByteBuffer.wrap(wav.bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val frames = wav.bytes.size / f.blockAlign
+        val totalBytes = wav.bytes.size.toLong()
+        val frames = totalBytes / blockAlign
         val threshold = 100 // about -50 dBFS
-        fun loud(frame: Int): Boolean {
+        fun loud(frame: Long): Boolean {
+            val frameOffset = frame * blockAlign
             for (c in 0 until f.channels) {
-                if (Math.abs(bb.getShort(frame * f.blockAlign + c * 2).toInt()) > threshold) return true
+                val sampleOffset = frameOffset + c.toLong() * 2L
+                if (sampleOffset + 2L > totalBytes) return false
+                if (Math.abs(bb.getShort(sampleOffset.toInt()).toInt()) > threshold) return true
             }
             return false
         }
-        var a = 0
+        var a = 0L
         while (a < frames && !loud(a)) a++
         var b = frames
-        while (b > a && !loud(b - 1)) b--
+        while (b > a && !loud(b - 1L)) b--
         if (a >= b) return ByteArray(0)
-        val keep = (0.04 * f.sampleRate).toInt()
-        a = (a - keep).coerceAtLeast(0)
+        val keep = (0.04 * f.sampleRate.toDouble()).toLong()
+        a = (a - keep).coerceAtLeast(0L)
         b = (b + keep).coerceAtMost(frames)
-        return wav.bytes.copyOfRange(a * f.blockAlign, b * f.blockAlign)
+        val startByte = a * blockAlign
+        val endByte = b * blockAlign
+        if (startByte < 0L || endByte < startByte || endByte > totalBytes) return ByteArray(0)
+        return wav.bytes.copyOfRange(startByte.toInt(), endByte.toInt())
     }
 
     private fun silence(f: WavFormat, seconds: Double): ByteArray {
-        val frames = (seconds.coerceAtLeast(0.0) * f.sampleRate).toInt()
-        return ByteArray(frames * f.blockAlign)
+        if (!seconds.isFinite() || seconds <= 0.0) return ByteArray(0)
+        val blockAlign = f.blockAlign
+        if (blockAlign <= 0L) return ByteArray(0)
+        val clampedSec = seconds.coerceAtMost(MAX_SILENCE_SEC)
+        val frames = (clampedSec * f.sampleRate.toDouble()).toLong()
+        if (frames <= 0L) return ByteArray(0)
+        val maxFrames = minOf(MAX_SILENCE_BYTES, Int.MAX_VALUE.toLong()) / blockAlign
+        if (frames > maxFrames) {
+            throw IllegalStateException("Silence buffer size exceeds limit")
+        }
+        val byteCount = frames * blockAlign
+        return ByteArray(byteCount.toInt())
     }
 
     private fun writeWav(file: File, f: WavFormat, pcm: ByteArray) {
+        val riffSize = 36L + pcm.size.toLong()
+        if (riffSize > Int.MAX_VALUE.toLong() || f.byteRate > Int.MAX_VALUE.toLong() || f.blockAlign > Short.MAX_VALUE.toLong()) {
+            throw IllegalStateException("Rendered audio exceeds WAV limits")
+        }
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()); putInt(36 + pcm.size); put("WAVE".toByteArray())
+            put("RIFF".toByteArray()); putInt(riffSize.toInt()); put("WAVE".toByteArray())
             put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(f.channels.toShort())
-            putInt(f.sampleRate); putInt(f.byteRate); putShort(f.blockAlign.toShort())
+            putInt(f.sampleRate); putInt(f.byteRate.toInt()); putShort(f.blockAlign.toShort())
             putShort(f.bitsPerSample.toShort())
             put("data".toByteArray()); putInt(pcm.size)
         }
@@ -386,7 +446,7 @@ class DeviceTtsPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun durationOf(wav: WavData) = wav.bytes.size.toDouble() / wav.format.byteRate
+    private fun durationOf(wav: WavData) = wav.bytes.size.toDouble() / wav.format.byteRate.toDouble()
 
     /** Keep the few most recently used readings. */
     private fun prune(dir: File) {

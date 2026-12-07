@@ -29,6 +29,7 @@ export function E2ESettings() {
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreText, setRestoreText] = useState("");
   const [restoreErr, setRestoreErr] = useState<string | null>(null);
+  const [enableErr, setEnableErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = () => void getE2EStatus().then(setStatus);
@@ -43,16 +44,22 @@ export function E2ESettings() {
   }, []);
 
   async function doEnable() {
+    setEnableErr(null);
     setBusy(true);
     try {
       const r = await enableE2E();
       setConfirming(false);
-      if (r.ok) setPhrase(r.phrase);
-      else {
+      if (r.ok) {
+        setPhrase(r.phrase);
+      } else if (r.reason === "account-has-key") {
         // The account already encrypts on another device: a second key would leave each
         // device unable to read the other's entries. Ask for the existing phrase instead.
         setRestoreErr("This account already uses encryption. Enter the recovery phrase from the device where you turned it on.");
         setRestoreOpen(true);
+      } else if (r.reason === "auth") {
+        setEnableErr("You've been signed out of sync. Sign in again above before turning on encryption.");
+      } else {
+        setEnableErr("Can't reach the sync server right now. Connect to the internet before turning on encryption so we can check whether another device has already enabled it.");
       }
       refresh();
     } finally {
@@ -150,9 +157,16 @@ export function E2ESettings() {
               a new device, so keep it somewhere safe. Reading position, highlights and settings still sync
               normally.
             </p>
+            {enableErr && <p className="text-sm text-destructive">{enableErr}</p>}
             <div className="flex flex-wrap gap-2">
               {!status.accountEncrypted && (
-                <Button size="sm" onClick={() => setConfirming(true)}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEnableErr(null);
+                    setConfirming(true);
+                  }}
+                >
                   <Lock size={15} /> Turn on encryption
                 </Button>
               )}

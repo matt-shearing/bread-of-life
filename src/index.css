@@ -152,8 +152,16 @@
 .prose-journal ul { @apply mb-2 ml-5 list-disc; }
 .prose-journal ol { @apply mb-2 ml-5 list-decimal; }
 .prose-journal li { @apply mb-0.5; }
-.prose-journal blockquote { @apply my-2 border-l-2 border-primary/40 pl-3 italic text-muted-foreground; }
+.prose-journal blockquote { @apply my-2.5 rounded-r-md border-l-2 border-primary/50 bg-primary/5 px-3 py-2 font-serif italic text-foreground/90; }
+.prose-journal blockquote p:last-child { @apply mb-0; }
+.prose-journal blockquote p:last-child:has(> a[href^="#bol-verse:"]) {
+  @apply mt-1.5 font-sans text-xs not-italic text-muted-foreground;
+}
 .prose-journal strong { @apply font-semibold; }
+.prose-journal a { @apply text-primary-700 underline decoration-primary/50 underline-offset-2 hover:decoration-primary dark:text-primary-300; }
+.prose-journal a[href^="#bol-verse:"] {
+  @apply inline-flex items-baseline gap-0.5 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-sans text-[0.92em] font-medium not-italic text-primary-700 no-underline transition-colors hover:border-primary/50 hover:bg-primary/20 dark:text-primary-300;
+}
 .prose-journal:empty::before,
 .prose-journal p.is-editor-empty:first-child::before {
   content: "Write freely…";

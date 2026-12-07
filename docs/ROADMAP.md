@@ -1,6 +1,6 @@
 # Roadmap
 
-Bread of Life is at v0.5.0, and the v0.5 sync server runs in production. This page lists what has shipped, what comes next and what
+Bread of Life is at v0.6.0. This page lists what has shipped, what comes next and what
 we decided not to build. For how the project works day to day, see [`HANDOFF.md`](HANDOFF.md).
 
 ## Shipped
@@ -43,9 +43,9 @@ we decided not to build. For how the project works day to day, see [`HANDOFF.md`
   fallback.
 - Daily-reading reminders at 2 pm and 8 pm that stop once you have read.
 
-### v0.5.0 (pending approval)
+### v0.5.0 – v0.5.2 (September–October 2026)
 
-Everything below is merged on `integrate/v0.5` and not yet released.
+Shipped across all platforms, including the "Window at dawn" icon (`v0.5.1`) and the Linux desk dashboard snapshot (`v0.5.2`).
 
 - **Backup and export.** Back up everything that syncs to one JSON file, restore it on any device
   (restoring merges and never deletes), and export the journal, prayers and notes as Markdown in a
@@ -95,6 +95,16 @@ Everything below is merged on `integrate/v0.5` and not yet released.
   lint, tests and a build on every pull request. `pnpm-workspace.yaml`, which holds the three-day
   dependency cooldown, is committed. Devotional completions record the year, and the verse of the
   day changes at local midnight.
+
+### v0.6.0 (December 2026)
+
+- **Interactive Bible-reader verse picker & Open Bible + Journal desk.** Browse chapters in Merriweather serif right inside the journal, select whole sections or chapters in one tap, stack passages across books, and insert them inline as clickable passage quotes, inline quotes, or reference pills (with tap-to-preview in Read View and synced display settings). On desktop and unfolded foldables, open Scripture and your journal side by side.
+- **Living Bible margins & Threads commonplace book.** Subtle margin icons mark verses linked to notes, journal entries, and prayers (emerald when answered), gathered in the Study Rail's **Mine** tab alongside chapter notes. Name your five highlight colours and browse every matching highlight, note, reflection, prayer, and memory verse in **Threads**, with one-tap "Gather into journal".
+- **Sanctuary mode, multi-verse capture & commentary verse-sync.** Press `F` for a distraction-free Reader's Bible, highlight/journal/pray/memorise whole ranges from `QuoteTray`, preview margin notes inside `VerseActions`, and have commentary auto-scroll to the verse you tap.
+- **Deeper prayer & the Ebenezer Keepsake Book.** Clickable linked verses on prayer cards, live Merriweather scripture inside **Pray Through**, dated milestone updates on long-running prayers, humane daily/weekly/monthly cadences with category filters and sort, and an **Ebenezer Keepsake Book** on `FaithfulnessPage` (printable PDF, standalone HTML book, and Markdown export).
+- **Listening pins & follow-along.** One-tap **Pin moment** in `NowPlaying` without pausing playback (with a `−15s` replay strip on Home and Bible) plus side-by-side **Chapter text** follow-along on tablets and desktop.
+- **Quiet-time rhythm, Memory Lane polish & interactive chapter map.** Seamless handoffs from reading to journal/prayer, conditional Memory Lane row on `TodayCard`, progressive hint ladder + desktop shortcuts + undo delete in Memory Lane, quiet capture bridges from devotionals/VOTD/Companion, an expandable 66-book chapter map on `HistoryPage`, and guided continuity on `PlansPage`.
+- **Hardening & bug fixes.** Fixed pre-sync E2E plaintext uploads, offline `apiKeys`/`readingLog` tombstone preservation, backup `e2e.check` exclusion & row validation, concurrent E2E activation & server-side E2E enforcement, account-switch session generation guards, desktop Tauri foreground reminders, custom reading plans on `TodayCard`, Linux audio retry & timeouts, deck snapshot serialization, Missler path-traversal validation, Dexie transactions in `repos.ts`, and accessibility/focus-trap fixes.
 
 ## Next
 

@@ -4,6 +4,7 @@ import { SyncSettings } from "@/components/settings/SyncSettings";
 import { E2ESettings } from "@/components/settings/E2ESettings";
 import { MisslerSettings } from "@/components/settings/MisslerSettings";
 import { AppearanceSettings } from "@/components/settings/AppearanceSettings";
+import { HighlightKeySettings } from "@/components/settings/HighlightKeySettings";
 import { CommentarySettings } from "@/components/settings/CommentarySettings";
 import { ReminderSettings } from "@/components/settings/ReminderSettings";
 import { AISettings } from "@/components/settings/AISettings";
@@ -16,6 +17,7 @@ import { cn } from "@/lib/cn";
 /** The sections, in page order; the index beside (or above) them jumps to each. */
 const SECTIONS = [
   { id: "appearance", label: "Appearance" },
+  { id: "highlights", label: "Highlight key" },
   { id: "translations", label: "Bible translations" },
   { id: "commentary", label: "Commentary" },
   { id: "reminders", label: "Reminders" },
@@ -54,6 +56,9 @@ export function SettingsPage() {
         <div className="space-y-4">
           <Section id="appearance">
             <AppearanceSettings />
+          </Section>
+          <Section id="highlights">
+            <HighlightKeySettings />
           </Section>
           <Section id="translations">
             <BibleKeysSettings />

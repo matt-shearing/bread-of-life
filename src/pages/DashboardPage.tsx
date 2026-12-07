@@ -2,6 +2,7 @@ import { DashboardBackground } from "@/components/dashboard/DashboardBackground"
 import { BackgroundToggle } from "@/components/dashboard/BackgroundToggle";
 import { VerseOfTheDay } from "@/components/dashboard/VerseOfTheDay";
 import { TodayCard } from "@/components/dashboard/TodayCard";
+import { AudioPinsStrip } from "@/components/audio/AudioPinsStrip";
 import { OnThisDay } from "@/components/dashboard/OnThisDay";
 import { StatRow } from "@/components/dashboard/StatRow";
 import { RecentJournal } from "@/components/dashboard/RecentJournal";
@@ -25,6 +26,7 @@ export function DashboardPage() {
         <PageHeader title={`${greeting()}.`} subtitle="Welcome back to your homebase." actions={<BackgroundToggle />} />
         <VerseOfTheDay />
         <TodayCard />
+        <AudioPinsStrip className="mb-6" />
         <OnThisDay />
         <StatRow />
         <RecentJournal />

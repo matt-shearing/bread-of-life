@@ -15,8 +15,12 @@ import { ensureReadingLogBackfill } from "@/db/readingLog";
 // blank window (much easier to diagnose than a white screen).
 window.addEventListener("error", (e) => {
   const el = document.getElementById("root");
-  if (el && !el.childElementCount)
-    el.innerHTML = `<pre style="color:#b00;padding:16px;white-space:pre-wrap;font:12px monospace">Startup error: ${e.message}\n${e.filename}:${e.lineno}\n${e.error?.stack ?? ""}</pre>`;
+  if (el && !el.childElementCount) {
+    const pre = document.createElement("pre");
+    pre.style.cssText = "color:#b00;padding:16px;white-space:pre-wrap;font:12px monospace";
+    pre.textContent = `Startup error: ${e.message}\n${e.filename}:${e.lineno}\n${e.error?.stack ?? ""}`;
+    el.appendChild(pre);
+  }
 });
 
 // Every page is its own chunk, loaded when first visited, so opening the app
@@ -47,6 +51,7 @@ const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"), "SettingsPag
 const CommentaryPage = lazyPage(() => import("@/pages/CommentaryPage"), "CommentaryPage");
 const ReadTodayPage = lazyPage(() => import("@/pages/ReadTodayPage"), "ReadTodayPage");
 const HistoryPage = lazyPage(() => import("@/pages/HistoryPage"), "HistoryPage");
+const ThreadsPage = lazyPage(() => import("@/pages/ThreadsPage"), "ThreadsPage");
 const FaithfulnessPage = lazyPage(() => import("@/pages/FaithfulnessPage"), "FaithfulnessPage");
 
 // HashRouter: works identically under Vite dev and Tauri's file:// asset loading.
@@ -67,6 +72,7 @@ const router = createHashRouter([
       { path: "memory", element: <MemoryLanePage /> },
       { path: "prayers", element: <PrayersPage /> },
       { path: "journal", element: <JournalPage /> },
+      { path: "threads", element: <ThreadsPage /> },
       { path: "settings", element: <SettingsPage /> },
       { path: "history", element: <HistoryPage /> },
     ],

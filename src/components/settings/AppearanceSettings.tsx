@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { useUI } from "@/store/ui";
-import { Button, Card, CardContent, CardHeader, CardTitle, ChipGroup, Input } from "@/components/ui";
+import { Button, Card, CardContent, CardHeader, CardTitle, ChipGroup, Input, Switch } from "@/components/ui";
 import { effectiveLocation, requestDeviceLocation, type ThemeMode } from "@/lib/theme";
 import { sunTimes } from "@/lib/sun";
+import { formatPassagesHtml, type JournalVerseStyle, type PickedPassage } from "@/lib/verseLink";
+import { safeJournalHtml } from "@/lib/safeHtml";
 
 /** The four ways the theme can be decided, in the order they're offered. */
 const THEME_MODES: { id: ThemeMode; label: string; hint: string }[] = [
@@ -12,6 +14,25 @@ const THEME_MODES: { id: ThemeMode; label: string; hint: string }[] = [
   { id: "sun", label: "Auto — sun", hint: "Light from sunrise, dark from sunset where you are." },
 ];
 
+const VERSE_STYLES: { id: JournalVerseStyle; label: string; hint: string }[] = [
+  { id: "blockquote", label: "Passage quote", hint: "A warm serif blockquote with a clickable reference underneath." },
+  { id: "inline", label: "Inline quote", hint: "Quoted words right in your sentence, followed by a clickable reference." },
+  { id: "link", label: "Reference link", hint: "A compact clickable scripture pill inline, with verse preview on tap." },
+];
+
+const SAMPLE_PASSAGE: PickedPassage[] = [
+  {
+    ho: "PSA",
+    chapter: 23,
+    translationId: "BSB",
+    translationShort: "BSB",
+    verses: [
+      { n: 1, text: "The LORD is my shepherd; I shall not want." },
+      { n: 2, text: "He makes me lie down in green pastures; He leads me beside quiet waters." },
+    ],
+  },
+];
+
 const LOCATION_SOURCE: Record<"manual" | "device" | "timezone", string> = {
   manual: "typed in",
   device: "from this device",
@@ -19,7 +40,26 @@ const LOCATION_SOURCE: Record<"manual" | "device" | "timezone", string> = {
 };
 
 export function AppearanceSettings() {
-  const { theme, setTheme, resolvedTheme, fontScale, setFontScale } = useUI();
+  const {
+    theme,
+    setTheme,
+    resolvedTheme,
+    fontScale,
+    setFontScale,
+    journalVerseStyle,
+    setJournalVerseStyle,
+    journalVerseShowTranslation,
+    setJournalVerseShowTranslation,
+    journalVerseShowNumbers,
+    setJournalVerseShowNumbers,
+  } = useUI();
+
+  const sampleHtml = formatPassagesHtml(SAMPLE_PASSAGE, {
+    style: journalVerseStyle,
+    showTranslation: journalVerseShowTranslation,
+    showVerseNumbers: journalVerseShowNumbers,
+  });
+
   return (
     <Card>
       <CardHeader>
@@ -58,6 +98,50 @@ export function AppearanceSettings() {
               A+
             </Button>
           </div>
+        </div>
+
+        <div className="space-y-3 border-t border-border pt-4">
+          <div>
+            <div className="mb-2 text-sm font-medium">Journal scripture links</div>
+            <ChipGroup
+              label="Default style for verses inserted in the journal"
+              value={journalVerseStyle}
+              onValueChange={(v) => v && setJournalVerseStyle(v)}
+              options={VERSE_STYLES.map((s) => ({ value: s.id, label: s.label }))}
+            />
+            <p className="mt-2 text-xs text-muted-foreground">
+              {VERSE_STYLES.find((s) => s.id === journalVerseStyle)?.hint} You can also switch this on the fly in
+              the verse picker.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <Switch
+              checked={journalVerseShowTranslation}
+              onCheckedChange={setJournalVerseShowTranslation}
+              label="Show translation label"
+              description="Include e.g. (BSB) beside the linked reference."
+            />
+            {journalVerseStyle !== "link" && (
+              <Switch
+                checked={journalVerseShowNumbers}
+                onCheckedChange={setJournalVerseShowNumbers}
+                label="Show verse numbers in multi-verse quotes"
+                description="Mark each verse with a small superscript number."
+              />
+            )}
+          </div>
+
+          <div
+            className="prose-journal pointer-events-none rounded-md border border-border bg-background/60 px-3 py-2 text-sm"
+            aria-label="Preview of how an inserted verse will appear"
+            dangerouslySetInnerHTML={{
+              __html:
+                journalVerseStyle === "blockquote"
+                  ? safeJournalHtml(sampleHtml)
+                  : safeJournalHtml(`<p>Holding onto ${sampleHtml} this morning.</p>`),
+            }}
+          />
         </div>
       </CardContent>
     </Card>

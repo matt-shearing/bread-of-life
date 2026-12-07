@@ -134,7 +134,13 @@ function inline(nodes: HNode[]): string {
       case "a": {
         const text = inner();
         const href = n.attrs.href ?? "";
-        out += href ? `[${text || href}](${href.replace(/[()\s]/g, (c) => encodeURIComponent(c))})` : text;
+        // Internal Bread of Life verse links have no target outside the app — export
+        // them as clean bold scripture references so Obsidian/plain readers stay tidy.
+        if (href.startsWith("#bol-verse:")) {
+          out += text ? wrap(text, "**") : "";
+        } else {
+          out += href ? `[${text || href}](${href.replace(/[()\s]/g, (c) => encodeURIComponent(c))})` : text;
+        }
         break;
       }
       case "br":

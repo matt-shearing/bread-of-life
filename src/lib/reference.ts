@@ -160,20 +160,25 @@ export function parseReference(input: string): ParsedRef | null {
   const lead = /^(iii|ii|i|first|second|third|1st|2nd|3rd)\s+(?=[a-z])/.exec(s);
   if (lead) s = ORDINALS[lead[1]] + " " + s.slice(lead[0].length);
 
-  // [1-3]? book-name  rest-of-numbers
-  const m = /^([123])?\s*([a-z][a-z .']*?)\.?\s*(\d.*)?$/.exec(s);
+  // [1-3]? book-name  rest-of-numbers (including single-chapter "Jude v 5")
+  const m = /^([123])?\s*([a-z][a-z .']*?)(?:\.?\s+((?:verses?|vv?)\.?\s*\d.*)|\.?\s*(\d.*))?$/.exec(s);
   if (!m) return null;
   const book = findBook((m[1] ?? "") + m[2]);
   if (!book) return null;
   const max = chapterCount(book.ho);
-  const rest = (m[3] ?? "").replace(/\s*(?:verses?|vv?)\.?\s*/g, ":").replace(/(\d)[ab]\b/g, "$1").trim();
+  const rest = (m[3] ?? m[4] ?? "").replace(/\s*(?:verses?|vv?)\.?\s*/g, ":").replace(/(\d)[ab]\b/g, "$1").trim();
 
   if (!rest) return { ho: book.ho, chapter: 1, bookOnly: true };
 
   const num = (x: string | undefined) => (x == null ? undefined : Number(x));
   let r: ParsedRef | null = null;
   let mm: RegExpExecArray | null;
-  if ((mm = /^(\d+)$/.exec(rest))) {
+  if ((mm = /^:(\d+)(?:\s*-\s*(\d+))?$/.exec(rest))) {
+    // Explicit verse marker without a chapter ("Jude v 5", "Jude vv 3-5"): single-chapter books only.
+    if (SINGLE_CHAPTER.has(book.ho)) {
+      r = { ho: book.ho, chapter: 1, verse: Number(mm[1]), ...(mm[2] != null ? { verseEnd: Number(mm[2]) } : {}) };
+    }
+  } else if ((mm = /^(\d+)$/.exec(rest))) {
     const n = Number(mm[1]);
     r = SINGLE_CHAPTER.has(book.ho) && n > 1 ? { ho: book.ho, chapter: 1, verse: n } : { ho: book.ho, chapter: n };
   } else if ((mm = /^(\d+)\s*-\s*(\d+)$/.exec(rest))) {
@@ -192,10 +197,11 @@ export function parseReference(input: string): ParsedRef | null {
     } else if (x != null) r.verseEnd = num(x);
   }
   if (!r) return null;
-  if (r.chapter < 1 || r.chapter > max) return null;
-  if (r.verse != null && r.verse < 1) return null;
-  if (r.chapterEnd != null && (r.chapterEnd < r.chapter || r.chapterEnd > max)) return null;
-  if (r.verseEnd != null && r.chapterEnd == null && r.verse != null && r.verseEnd < r.verse) return null;
+  if (!Number.isSafeInteger(r.chapter) || r.chapter < 1 || r.chapter > max) return null;
+  if (r.verse != null && (!Number.isSafeInteger(r.verse) || r.verse < 1)) return null;
+  if (r.verseEnd != null && (!Number.isSafeInteger(r.verseEnd) || r.verseEnd < 1)) return null;
+  if (r.chapterEnd != null && (!Number.isSafeInteger(r.chapterEnd) || r.chapterEnd < r.chapter || r.chapterEnd > max)) return null;
+  if (r.verseEnd != null && r.verse != null && (r.chapterEnd == null || r.chapterEnd === r.chapter) && r.verseEnd < r.verse) return null;
   return r;
 }
 

@@ -78,7 +78,13 @@ export async function openTextFile(filter: { name: string; extensions: string[] 
   }
   const path = Array.isArray(picked) ? picked[0] : picked;
   if (!path) return null;
-  const name = decodeURIComponent(path.split(/[\\/]/).pop() ?? path);
+  const rawName = path.split(/[\\/]/).pop() ?? path;
+  let name = rawName;
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {
+    /* malformed percent-encoding: fall back to raw filename */
+  }
   return { name, text: await readTextFile(path) };
 }
 

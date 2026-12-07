@@ -70,8 +70,17 @@ const TABLES = new Set([
  * or old client can never leave a user's API key on this server in the clear.
  */
 const ALWAYS_ENCRYPTED = new Set(["apiKeys"]);
+/** Personal tables that must arrive encrypted once the account holds an `e2e.check` row. */
+const ENCRYPTED_TABLES = new Set(["journal", "prayers", "notes", "apiKeys"]);
+const E2E_CHECK_KEY = "e2e.check";
 /** Settings that describe one device and must never be stored (older apps sent them). */
 const DEVICE_LOCAL_SETTINGS = ["misslerLibraryPath"];
+
+function isEncryptedPayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const keys = Object.keys(data);
+  return keys.length === 1 && typeof data.__enc === "string" && data.__enc.length > 0;
+}
 
 /* ---------------------------------- storage ---------------------------------- */
 
@@ -100,7 +109,8 @@ const q = {
   accountByEmail: db.prepare("SELECT * FROM accounts WHERE email=?"),
   accountById: db.prepare("SELECT * FROM accounts WHERE id=?"),
   insertAccount: db.prepare("INSERT INTO accounts (id,email,pwhash,created_at,token_version) VALUES (?,?,?,?,0)"),
-  setHash: db.prepare("UPDATE accounts SET pwhash=? WHERE id=?"),
+  setHashIfMatch: db.prepare("UPDATE accounts SET pwhash=? WHERE id=? AND pwhash=?"),
+  changePassword: db.prepare("UPDATE accounts SET pwhash=?, token_version=token_version+1 WHERE id=? AND pwhash=?"),
   bumpTokenVersion: db.prepare("UPDATE accounts SET token_version=token_version+1 WHERE id=?"),
   record: db.prepare("SELECT updated_at, deleted, data FROM records WHERE account_id=? AND tbl=? AND id=?"),
   count: db.prepare("SELECT COUNT(*) AS n FROM records WHERE account_id=?"),
@@ -283,10 +293,16 @@ function credentials(body) {
   if (password.length < 8 || password.length > 1024) throw new HttpError(400, "password must be 8 to 1024 characters");
   return { email, password };
 }
-async function checkPassword(account, password) {
+async function checkPassword(account, password, { rehash = true } = {}) {
   const { ok, needsRehash } = await verifyPw(password, account.pwhash);
-  if (ok && needsRehash) q.setHash.run(await hashPw(password), account.id);
-  return ok;
+  if (!ok) return { ok: false, pwhash: account.pwhash };
+  if (rehash && needsRehash) {
+    const upgraded = await hashPw(password);
+    const res = q.setHashIfMatch.run(upgraded, account.id, account.pwhash);
+    if (res.changes !== 1) return { ok: false, pwhash: account.pwhash };
+    return { ok: true, pwhash: upgraded };
+  }
+  return { ok: true, pwhash: account.pwhash };
 }
 const validDeviceId = (d) => (typeof d === "string" && d.length > 0 && d.length <= 128 ? d : null);
 
@@ -298,10 +314,7 @@ function invalidReason(c) {
   if (c.updatedAt != null && (typeof c.updatedAt !== "number" || !Number.isFinite(c.updatedAt) || c.updatedAt < 0)) return "invalid";
   if (!c.deleted && (c.data === null || typeof c.data !== "object" || Array.isArray(c.data))) return "invalid";
   if (c.table === "settings" && DEVICE_LOCAL_SETTINGS.includes(c.id)) return "device-local";
-  if (ALWAYS_ENCRYPTED.has(c.table) && !c.deleted) {
-    const keys = Object.keys(c.data);
-    if (keys.length !== 1 || typeof c.data.__enc !== "string" || c.data.__enc.length === 0) return "plaintext";
-  }
+  if (ALWAYS_ENCRYPTED.has(c.table) && !c.deleted && !isEncryptedPayload(c.data)) return "plaintext";
   return null;
 }
 
@@ -311,7 +324,15 @@ async function signup(body) {
   const { email, password } = credentials(body);
   if (q.accountByEmail.get(email)) throw new HttpError(409, "email in use");
   const account = { id: crypto.randomUUID(), token_version: 0 };
-  q.insertAccount.run(account.id, email, await hashPw(password), Date.now());
+  const pwhash = await hashPw(password);
+  try {
+    q.insertAccount.run(account.id, email, pwhash, Date.now());
+  } catch (e) {
+    if (e?.errcode === 2067 || (e?.code === "ERR_SQLITE_ERROR" && /UNIQUE/i.test(String(e?.message)))) {
+      throw new HttpError(409, "email in use");
+    }
+    throw e;
+  }
   return { token: sign(account) };
 }
 
@@ -320,9 +341,11 @@ async function login(body) {
   const password = String(body.password ?? "");
   const account = q.accountByEmail.get(email);
   // Always hash once, so a wrong email and a wrong password take the same time.
-  const ok = account ? await checkPassword(account, password) : (await verifyPw(password, DUMMY_HASH), false);
-  if (!ok) throw new HttpError(401, "invalid credentials");
-  return { token: sign(q.accountById.get(account.id)) };
+  const check = account ? await checkPassword(account, password) : (await verifyPw(password, DUMMY_HASH), { ok: false, pwhash: "" });
+  if (!check.ok) throw new HttpError(401, "invalid credentials");
+  const fresh = q.accountById.get(account.id);
+  if (!fresh || fresh.pwhash !== check.pwhash) throw new HttpError(401, "invalid credentials");
+  return { token: sign(fresh) };
 }
 
 function pull(account, body) {
@@ -356,10 +379,34 @@ function push(account, body) {
         rejected.push({ table: typeof c?.table === "string" ? c.table : null, id: typeof c?.id === "string" ? c.id : null, reason });
         continue;
       }
+      // Once the account holds an active encryption check, refuse plaintext upserts to
+      // personal tables so even older or racing clients cannot leak cleartext.
+      if (ENCRYPTED_TABLES.has(c.table) && !c.deleted && !isEncryptedPayload(c.data)) {
+        const check = q.record.get(account.id, "settings", E2E_CHECK_KEY);
+        if (check && !check.deleted) {
+          rejected.push({ table: c.table, id: c.id, reason: "plaintext" });
+          continue;
+        }
+      }
+      const existing = q.record.get(account.id, c.table, c.id);
+      // An account's e2e.check is first-writer-wins: if a non-deleted check already exists
+      // with different ciphertext, reject the racing push as stale and hand back the winner.
+      if (c.table === "settings" && c.id === E2E_CHECK_KEY && !c.deleted && existing && !existing.deleted) {
+        const existingData = existing.data ? JSON.parse(existing.data) : null;
+        if (existingData?.value !== c.data?.value) {
+          const r = { table: c.table, id: c.id, reason: "stale" };
+          if (deviceId) {
+            r.current = {
+              table: c.table, id: c.id, updatedAt: existing.updated_at, deleted: !!existing.deleted,
+              data: existingData,
+            };
+          }
+          rejected.push(r);
+          continue;
+        }
+      }
       // A stamp too far ahead of our clock would beat every later edit forever.
       const updatedAt = Math.min(c.updatedAt || now, now + FUTURE_SLACK_MS);
-      if (deviceId && updatedAt !== c.updatedAt) adjusted.push({ table: c.table, id: c.id, updatedAt });
-      const existing = q.record.get(account.id, c.table, c.id);
       if (existing && existing.updated_at >= updatedAt) {
         const r = { table: c.table, id: c.id, reason: "stale" };
         if (deviceId) {
@@ -378,6 +425,7 @@ function push(account, body) {
         }
         count++;
       }
+      if (deviceId && updatedAt !== c.updatedAt) adjusted.push({ table: c.table, id: c.id, updatedAt });
       q.upsert.run(account.id, c.table, c.id, updatedAt, c.deleted ? 1 : 0, c.deleted || c.data == null ? null : JSON.stringify(c.data), nextSeq(account.id), deviceId);
     }
     db.exec("COMMIT");
@@ -389,24 +437,43 @@ function push(account, body) {
 }
 
 async function changePassword(account, body) {
-  if (!(await checkPassword(account, String(body.current ?? "")))) throw new HttpError(401, "current password is wrong");
+  const current = String(body.current ?? "");
+  const check = await checkPassword(account, current, { rehash: false });
+  if (!check.ok) throw new HttpError(401, "current password is wrong");
   const next = String(body.next ?? "");
   if (next.length < 8 || next.length > 1024) throw new HttpError(400, "password must be 8 to 1024 characters");
-  q.setHash.run(await hashPw(next), account.id);
-  q.bumpTokenVersion.run(account.id);
-  return { token: sign(q.accountById.get(account.id)) };
+  const nextHash = await hashPw(next);
+  let res = q.changePassword.run(nextHash, account.id, account.pwhash);
+  if (res.changes !== 1) {
+    // A concurrent legacy-hash login upgrade changes `pwhash` without bumping `token_version`.
+    // Re-verify against the upgraded hash once; real concurrent password changes bump `token_version` and still fail with 401.
+    const cur = q.accountById.get(account.id);
+    if (!cur || cur.token_version !== account.token_version) throw new HttpError(401, "unauthorized");
+    const recheck = await checkPassword(cur, current, { rehash: false });
+    if (!recheck.ok) throw new HttpError(401, "unauthorized");
+    res = q.changePassword.run(nextHash, account.id, cur.pwhash);
+    if (res.changes !== 1) throw new HttpError(401, "unauthorized");
+  }
+  const fresh = q.accountById.get(account.id);
+  if (!fresh || fresh.pwhash !== nextHash) throw new HttpError(401, "unauthorized");
+  return { token: sign(fresh) };
 }
 
 async function deleteAccount(account, body) {
-  if (!(await checkPassword(account, String(body.password ?? "")))) throw new HttpError(401, "password is wrong");
+  const check = await checkPassword(account, String(body.password ?? ""), { rehash: false });
+  if (!check.ok) throw new HttpError(401, "password is wrong");
   db.exec("BEGIN");
   try {
+    const del = db.prepare("DELETE FROM accounts WHERE id=? AND pwhash=?").run(account.id, account.pwhash);
+    if (del.changes !== 1) {
+      db.exec("ROLLBACK");
+      throw new HttpError(401, "unauthorized");
+    }
     db.prepare("DELETE FROM records WHERE account_id=?").run(account.id);
     db.prepare("DELETE FROM seqs WHERE account_id=?").run(account.id);
-    db.prepare("DELETE FROM accounts WHERE id=?").run(account.id);
     db.exec("COMMIT");
   } catch (e) {
-    db.exec("ROLLBACK");
+    if (!(e instanceof HttpError)) db.exec("ROLLBACK");
     throw e;
   }
   return { ok: true };

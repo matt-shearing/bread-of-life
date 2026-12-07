@@ -1,22 +1,38 @@
+import { forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { Bold, Heading2, Heading3, Italic, List, ListOrdered, Quote } from "lucide-react";
-import type { ReactNode } from "react";
+import { Bold, BookOpen, Heading2, Heading3, Italic, List, ListOrdered, Quote } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { VERSE_HREF_PREFIX, type JournalVerseStyle } from "@/lib/verseLink";
+
+export interface RichEditorHandle {
+  /** Insert formatted scripture HTML at the current cursor (or end of doc). */
+  insertVerseHtml: (html: string, style: JournalVerseStyle) => void;
+  focus: () => void;
+}
 
 /** A small Tiptap rich-text editor for journal entries. Stores/returns HTML. */
-export function RichEditor({
-  value,
-  onChange,
-  label = "Entry text",
-}: {
-  value: string;
-  onChange: (html: string) => void;
-  /** Accessible name for the writing area. */
-  label?: string;
-}) {
+export const RichEditor = forwardRef<
+  RichEditorHandle,
+  {
+    value: string;
+    onChange: (html: string) => void;
+    /** Accessible name for the writing area. */
+    label?: string;
+    /** Opens the interactive Bible reader verse picker to insert scripture inline. */
+    onInsertVerse?: () => void;
+  }
+>(function RichEditor({ value, onChange, label = "Entry text", onInsertVerse }, ref) {
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [
+      StarterKit.configure({
+        link: {
+          openOnClick: false,
+          autolink: true,
+          isAllowedUri: (url, ctx) => url.startsWith(VERSE_HREF_PREFIX) || ctx.defaultValidate(url),
+        },
+      }),
+    ],
     content: value,
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     editorProps: {
@@ -28,6 +44,25 @@ export function RichEditor({
       },
     },
   });
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertVerseHtml(html: string, style: JournalVerseStyle) {
+        if (!editor || !html) return;
+        if (style === "blockquote") {
+          editor.chain().focus().insertContent(`${html}<p></p>`).run();
+        } else {
+          editor.chain().focus().insertContent(html).unsetMark("link").insertContent(" ").run();
+        }
+      },
+      focus() {
+        editor?.commands.focus();
+      },
+    }),
+    [editor],
+  );
+
   if (!editor) return null;
 
   const Btn = ({ on, active, label, children }: { on: () => void; active: boolean; label: string; children: ReactNode }) => (
@@ -73,8 +108,24 @@ export function RichEditor({
         <Btn label="Quote" on={() => c().toggleBlockquote().run()} active={editor.isActive("blockquote")}>
           <Quote size={15} />
         </Btn>
+        {onInsertVerse && (
+          <>
+            <div className="mx-0.5 h-5 w-px bg-border" />
+            <button
+              type="button"
+              onClick={onInsertVerse}
+              aria-label="Insert Bible verse"
+              title="Browse the Bible and insert verses inline"
+              data-testid="insert-verse-btn"
+              className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium text-primary-700 hover:bg-primary/10 dark:text-primary-300 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:px-3"
+            >
+              <BookOpen size={14} />
+              <span>Insert verse</span>
+            </button>
+          </>
+        )}
       </div>
       <EditorContent editor={editor} className="px-3 py-2 text-sm" />
     </div>
   );
-}
+});

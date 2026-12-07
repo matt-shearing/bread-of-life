@@ -4,20 +4,25 @@ import { useLiveQuery } from "dexie-react-hooks";
 import {
   ArrowLeft,
   ArrowRight,
+  BookHeart,
+  Brain,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  HandHeart,
   Headphones,
+  NotebookPen,
   Pause,
   PanelRightClose,
   PanelRightOpen,
-  Sparkles,
 } from "lucide-react";
 import { db } from "@/db";
-import { setChapterDone, startPlan } from "@/db/repos";
-import { getAnyPlan, type Plan } from "@/data/plans";
-import { refRange } from "@/lib/osis";
+import { addJournalEntry, isDueToday, setChapterDone, startPlan } from "@/db/repos";
+import { getAnyPlan, type Plan, type Reading } from "@/data/plans";
+import { currentReadingIndex, devotionalById, getDevotionDay, mmdd } from "@/data/devotional";
+import { refRange, toOsis } from "@/lib/osis";
+import { devotionDoneId } from "@/lib/devotionDone";
 import { useUI } from "@/store/ui";
 import { isDesktopMouse } from "@/lib/device";
 import { useRailLayout } from "@/lib/layout";
@@ -26,6 +31,7 @@ import { buildReadingQueue } from "@/audio/queue";
 import { Reader } from "@/components/bible/Reader";
 import { StudyRail } from "@/components/bible/StudyRail";
 import { TranslationPicker } from "@/components/bible/TranslationPicker";
+import { loadDraft, saveDraft } from "@/components/journal/drafts";
 import { Button, Card, Dialog, DialogContent, DialogDescription, DialogTitle, Tooltip } from "@/components/ui";
 import { cn } from "@/lib/cn";
 
@@ -44,7 +50,7 @@ export function GuidedReaderPage() {
   // in the dashboard plan bubble) rather than resuming at the first unread one.
   const requestedReading = searchParams.has("reading") ? Number(searchParams.get("reading")) : null;
   const navigate = useNavigate();
-  const { goTo, goToPortion, translation, railOpen, toggleRail, setRailOpen } = useUI();
+  const { goTo, goToPortion, translation, railOpen, railEverOpened, toggleRail, setRailOpen } = useUI();
   // Not the time: this whole page must not re-render twice a second while audio plays.
   const { queue, audioIndex, playing } = useAudioSelector((s) => ({ queue: s.queue, audioIndex: s.index, playing: s.playing }));
   const rail = useRailLayout();
@@ -53,6 +59,16 @@ export function GuidedReaderPage() {
   const [cursor, setCursor] = useState(0);
   const [initialised, setInitialised] = useState(false);
   const [atEnd, setAtEnd] = useState(false);
+
+  // Track the currently mounted { planId, day } so stale audio completion callbacks
+  // never tick optimistic state on a different plan/day (or after unmount).
+  const mountedDayRef = useRef<{ planId: string; day: number } | null>({ planId, day });
+  mountedDayRef.current = { planId, day };
+  useEffect(() => {
+    return () => {
+      mountedDayRef.current = null;
+    };
+  }, []);
 
   // Is the audio player working through THIS day's readings (rather than, say, the
   // continuous whole-Bible queue the Bible page starts)? Everything below that reacts
@@ -75,17 +91,24 @@ export function GuidedReaderPage() {
    * button answer immediately; Dexie still owns what survives the session.
    */
   const [ticked, setTicked] = useState<Set<number>>(() => new Set());
+  const followedIndex = useRef<number | null>(null);
+
+  // Reset per-day state cleanly when route params (:planId / :day) change in place.
   useEffect(() => {
-    setTicked(new Set()); // a different plan/day is a different set of readings
+    setTicked(new Set());
+    setInitialised(false);
+    setCursor(0);
+    setAtEnd(false);
+    followedIndex.current = null;
   }, [planId, day]);
 
   const completedSet = useMemo(() => {
-    const s = new Set(progress?.chapterProgress?.[day] ?? []);
+    const s = new Set(progress?.planId === planId ? (progress.chapterProgress?.[day] ?? []) : []);
     for (const i of ticked) s.add(i);
     return s;
-  }, [progress, day, ticked]);
+  }, [progress, planId, day, ticked]);
 
-  const readings = plan?.days[day] ?? [];
+  const readings = plan && plan.id === planId ? (plan.days[day] ?? []) : [];
   const total = readings.length;
   const current = readings[cursor];
   const dayComplete = total > 0 && completedSet.size >= total;
@@ -93,6 +116,7 @@ export function GuidedReaderPage() {
   // Resolve the plan (built-in or custom) and make sure it's marked started.
   useEffect(() => {
     let alive = true;
+    setPlan(undefined);
     getAnyPlan(planId).then((p) => {
       if (!alive) return;
       setPlan(p ?? null);
@@ -103,27 +127,27 @@ export function GuidedReaderPage() {
     };
   }, [planId]);
 
-  // Surface the study rail by default only on a real desktop (wide + mouse), as on
-  // the Bible page. On touch tablets/folds it would crowd the reader, so leave it closed.
+  // Surface the study rail by default only on a real desktop (wide + mouse) when the
+  // user hasn't already chosen a preference, matching BiblePage.
   useEffect(() => {
-    if (isDesktopMouse()) setRailOpen(true);
+    if (isDesktopMouse() && !railEverOpened) setRailOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Once the plan + its saved progress are in, position the cursor: an explicit
   // ?reading= wins (a tapped reference), otherwise resume at the first unread one.
   useEffect(() => {
-    if (initialised || !plan || progress === undefined || total === 0) return;
+    if (initialised || !plan || plan.id !== planId || !progress || progress.planId !== planId || total === 0) return;
     let start: number;
     if (requestedReading !== null && Number.isInteger(requestedReading) && requestedReading >= 0 && requestedReading < total) {
       start = requestedReading;
     } else {
-      const done = new Set(progress?.chapterProgress?.[day] ?? []);
+      const done = new Set(progress.chapterProgress?.[day] ?? []);
       start = Math.min(firstIncomplete(total, done), total - 1);
     }
     setCursor(start);
     setInitialised(true);
-  }, [plan, progress, total, day, initialised, requestedReading]);
+  }, [plan, planId, progress, total, day, initialised, requestedReading]);
 
   /**
    * Plan reading is kept apart from your own reading (B11). The plan borrows the
@@ -218,7 +242,6 @@ export function GuidedReaderPage() {
    * looking at the first one, with nothing on screen having moved. Only reacts when the
    * audio index actually CHANGES, so tapping a dot mid-listen isn't yanked back.
    */
-  const followedIndex = useRef<number | null>(null);
   useEffect(() => {
     const i = dayTrack?.planReadingIndex ?? null;
     if (i === null || i === followedIndex.current) return;
@@ -235,18 +258,24 @@ export function GuidedReaderPage() {
       pause();
       return;
     }
+    const targetPlanId = planId;
+    const targetDay = day;
+    const targetTotal = total;
     const q = await buildReadingQueue(translation, readings, narratorPref);
     if (!q.length) return;
     // Stamp the day onto every track so the page can recognise its own queue later.
-    const dayQueue = q.map((t) => ({ ...t, planId, planDay: day }));
+    const dayQueue = q.map((t) => ({ ...t, planId: targetPlanId, planDay: targetDay }));
     const found = dayQueue.findIndex((t) => (t.planReadingIndex ?? 0) >= cursor);
     followedIndex.current = null; // re-follow from wherever the queue starts
     playQueue(dayQueue, {
       startIndex: found === -1 ? 0 : found,
       onComplete: (t) => {
         if (t.planReadingIndex != null) {
-          setTicked((prev) => new Set(prev).add(t.planReadingIndex!));
-          void setChapterDone(planId, day, t.planReadingIndex, true, total, { source: "audio" }).catch(() => {});
+          const cur = mountedDayRef.current;
+          if (cur && cur.planId === targetPlanId && cur.day === targetDay) {
+            setTicked((prev) => new Set(prev).add(t.planReadingIndex!));
+          }
+          void setChapterDone(targetPlanId, targetDay, t.planReadingIndex, true, targetTotal, { source: "audio" }).catch(() => {});
         }
       },
     });
@@ -414,7 +443,14 @@ export function GuidedReaderPage() {
           </div>
         )}
 
-        {dayComplete && <DayCompleteCard planName={plan.name} day={day} onLeave={() => navigate("/plans")} />}
+        {dayComplete && (
+          <DayCompleteCard
+            planName={plan.name}
+            day={day}
+            readings={readings}
+            onLeave={() => navigate("/plans")}
+          />
+        )}
       </div>
 
       {/* Leave-guard confirm. */}
@@ -442,26 +478,122 @@ export function GuidedReaderPage() {
 function DayCompleteCard({
   planName,
   day,
+  readings,
   onLeave,
 }: {
   planName: string;
   day: number;
+  readings: Reading[];
   onLeave: () => void;
 }) {
+  const navigate = useNavigate();
+  const devotionalId = useUI((s) => s.devotionalId);
+  const dev = devotionalById(devotionalId);
+  const todayMmdd = mmdd();
+  const [now] = useState(() => Date.now());
+  const [devIndex, setDevIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getDevotionDay(dev, todayMmdd).then((d) => {
+      if (alive) setDevIndex(d && d.readings.length ? currentReadingIndex(d) : null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [dev, todayMmdd]);
+
+  const devDoneId = devIndex !== null ? devotionDoneId(dev.id, todayMmdd, devIndex) : null;
+  const devDone = useLiveQuery(
+    async () => (devDoneId ? Boolean(await db.devotions.get(devDoneId)) : null),
+    [devDoneId],
+    null,
+  );
+  const duePrayers = useLiveQuery(
+    async () => {
+      const active = await db.prayers.where("status").equals("active").toArray();
+      return active.filter(isDueToday).length;
+    },
+    [],
+    0,
+  );
+  const dueMemory = useLiveQuery(() => db.memory.where("dueAt").belowOrEqual(now).count(), [now], 0);
+
+  const devotionUnticked = devDone === false;
+  const prayersDue = duePrayers ?? 0;
+  const memoryDue = dueMemory ?? 0;
+
+  async function reflectInJournal() {
+    const seen = new Set<string>();
+    const linkedOsis: string[] = [];
+    for (const r of readings) {
+      const o = toOsis(r.ho, r.chapter, r.vStart);
+      if (!seen.has(o)) {
+        seen.add(o);
+        linkedOsis.push(o);
+      }
+    }
+    const title = `${planName} · Day ${day + 1}`;
+    if (!loadDraft(null)) {
+      saveDraft(null, { title, body: "", tags: "reading-plan", linkedOsis });
+      navigate("/journal?new=1");
+    } else {
+      // Preserve an existing unsaved draft by creating a dedicated entry instead.
+      const id = await addJournalEntry({
+        title,
+        body: "",
+        tags: ["reading-plan"],
+        linkedOsis,
+        source: "plan",
+      });
+      navigate(`/journal?open=${id}`);
+    }
+  }
+
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/70 p-6 backdrop-blur-sm">
-      <Card className="max-w-md p-8 text-center shadow-card">
+      <Card className="w-full max-w-md p-7 text-center shadow-card sm:p-8">
         <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-success/15">
           <CheckCircle2 size={30} className="text-success" />
         </div>
         <h2 className="font-serif text-2xl font-bold">Day {day + 1} complete</h2>
         <p className="mt-2 text-sm text-muted-foreground">
           You've read all of today's portion of <span className="font-medium text-foreground">{planName}</span>. Well
-          done — a faithful day in the Word. See you tomorrow.
+          done — a faithful day in the Word.
         </p>
-        <div className="mt-5 flex items-center justify-center gap-2">
-          <Sparkles size={15} className="text-primary-500" />
-          <Button onClick={onLeave}>Back to plan</Button>
+
+        <div className="mt-5 flex flex-col gap-2">
+          {prayersDue > 0 && (
+            <Button onClick={() => navigate("/prayers")}>
+              <HandHeart size={16} aria-hidden />
+              Continue to Prayer ({prayersDue} due)
+            </Button>
+          )}
+          {devotionUnticked && (
+            <Button variant={prayersDue > 0 ? "outline" : "primary"} onClick={() => navigate("/devotional")}>
+              <BookHeart size={16} aria-hidden />
+              Continue to Devotional
+            </Button>
+          )}
+          {memoryDue > 0 && (
+            <Button
+              variant={prayersDue > 0 || devotionUnticked ? "outline" : "primary"}
+              onClick={() => navigate("/memory")}
+            >
+              <Brain size={16} aria-hidden />
+              Review Memory Lane ({memoryDue} due)
+            </Button>
+          )}
+          <Button variant="outline" onClick={() => void reflectInJournal()}>
+            <NotebookPen size={16} aria-hidden />
+            Reflect in journal
+          </Button>
+          <Button
+            variant={prayersDue > 0 || devotionUnticked || memoryDue > 0 ? "ghost" : "primary"}
+            onClick={onLeave}
+          >
+            Back to plan
+          </Button>
         </div>
       </Card>
     </div>

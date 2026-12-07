@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { localDayKey, yesterdayKey } from "@/lib/day";
 import { normalizeThemeMode, resolveTheme } from "@/lib/theme";
+import { normalizeJournalVerseStyle, type JournalVerseStyle } from "@/lib/verseLink";
 import { DEFAULT_READING_SLOTS, MAX_READING_SLOTS, migrateReminderPrefs, type ReminderSlot } from "@/lib/readingReminders";
 import type { ResolvedTheme, ThemeLocation, ThemeMode } from "@/lib/theme";
 
@@ -41,6 +42,7 @@ export interface ReturnPoint {
 // they cannot live here without a cycle) and re-exported so `@/store/ui` stays the
 // one place to look for UI-state types, as it already is for AIProvider.
 export type { ResolvedTheme, ThemeLocation, ThemeMode } from "@/lib/theme";
+export type { JournalVerseStyle } from "@/lib/verseLink";
 
 export interface UIState {
   /**
@@ -134,6 +136,16 @@ export interface UIState {
 
   readingLayout: ReadingLayout;
   setReadingLayout: (l: ReadingLayout) => void;
+
+  /** How scripture inserted from the journal verse picker appears inline. */
+  journalVerseStyle: JournalVerseStyle;
+  setJournalVerseStyle: (s: JournalVerseStyle) => void;
+  /** Whether inserted scripture links carry the translation tag, e.g. "(BSB)". */
+  journalVerseShowTranslation: boolean;
+  setJournalVerseShowTranslation: (v: boolean) => void;
+  /** Whether multi-verse scripture quotes include superscript verse numbers. */
+  journalVerseShowNumbers: boolean;
+  setJournalVerseShowNumbers: (v: boolean) => void;
 
   // verse currently selected for study (Strong's / cross-refs in the rail)
   selectedVerse: number | null;
@@ -362,6 +374,13 @@ export const useUI = create<UIState>()(
       readingLayout: "lines",
       setReadingLayout: (l) => set({ readingLayout: l }),
 
+      journalVerseStyle: "blockquote",
+      setJournalVerseStyle: (s) => set({ journalVerseStyle: normalizeJournalVerseStyle(s) }),
+      journalVerseShowTranslation: true,
+      setJournalVerseShowTranslation: (v) => set({ journalVerseShowTranslation: v }),
+      journalVerseShowNumbers: true,
+      setJournalVerseShowNumbers: (v) => set({ journalVerseShowNumbers: v }),
+
       selectedVerse: null,
       selectVerse: (n) => set({ selectedVerse: n }),
 
@@ -472,6 +491,7 @@ export const useUI = create<UIState>()(
         next.bibleKeys = { ...current.bibleKeys, ...next.bibleKeys };
         next.theme = normalizeThemeMode(next.theme);
         next.resolvedTheme = resolveTheme(next.theme, next.themeLocation);
+        next.journalVerseStyle = normalizeJournalVerseStyle(next.journalVerseStyle);
         return next;
       },
     },

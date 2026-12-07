@@ -91,11 +91,15 @@ export function refRange(ho: string, chapter: number, vStart?: number, vEnd?: nu
 /** Parse an OSIS chapter/verse string back to parts (best-effort). */
 export function parseOsis(osis: string): { ho: string; chapter: number; verse?: number } | null {
   const parts = osis.split(".");
-  if (parts.length < 2) return null;
+  if (parts.length < 2 || parts.length > 3) return null;
   const b = BY_OSIS.get(parts[0].toLowerCase());
   if (!b) return null;
+  if (!/^\d+$/.test(parts[1])) return null;
   const chapter = Number(parts[1]);
-  const verse = parts[2] != null ? Number(parts[2]) : undefined;
-  if (!Number.isFinite(chapter)) return null;
+  if (!Number.isSafeInteger(chapter) || chapter < 1) return null;
+  if (parts.length === 2) return { ho: b.ho, chapter };
+  if (!/^\d+$/.test(parts[2])) return null;
+  const verse = Number(parts[2]);
+  if (!Number.isSafeInteger(verse) || verse < 1) return null;
   return { ho: b.ho, chapter, verse };
 }

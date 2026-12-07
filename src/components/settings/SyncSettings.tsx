@@ -21,7 +21,7 @@ import {
 import { Button, Card, CardContent, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogTitle, Input } from "@/components/ui";
 import { cn } from "@/lib/cn";
 
-type AccountDialog = null | "password" | "delete";
+type AccountDialog = null | "password" | "delete" | "logoutAll";
 
 export function SyncSettings() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
@@ -191,7 +191,7 @@ export function SyncSettings() {
                 Sign out
               </Button>
               {features.logoutAll && (
-                <Button variant="ghost" size="sm" onClick={() => void signOutEverywhere().then(refresh)}>
+                <Button variant="ghost" size="sm" onClick={() => setDialog("logoutAll")}>
                   Sign out on all devices
                 </Button>
               )}
@@ -247,6 +247,13 @@ export function SyncSettings() {
         </DialogContent>
       </Dialog>
 
+      <LogoutAllDialog
+        open={dialog === "logoutAll"}
+        onClose={() => {
+          setDialog(null);
+          refresh();
+        }}
+      />
       <PasswordDialog open={dialog === "password"} onClose={() => setDialog(null)} />
       <DeleteAccountDialog
         open={dialog === "delete"}
@@ -257,6 +264,43 @@ export function SyncSettings() {
         }}
       />
     </Card>
+  );
+}
+
+function LogoutAllDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const close = () => {
+    setError(null);
+    onClose();
+  };
+  const confirm = async () => {
+    setError(null);
+    setBusy(true);
+    const r = await signOutEverywhere();
+    setBusy(false);
+    if (r.ok) close();
+    else setError(r.error ?? "Couldn't sign out other devices.");
+  };
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && close()}>
+      <DialogContent>
+        <DialogTitle>Sign out on all devices?</DialogTitle>
+        <DialogDescription>
+          Every device signed in to this account — including this one — will stop syncing until you log in again.
+          Nothing on your devices will be deleted.
+        </DialogDescription>
+        {error && <p className="text-xs text-destructive">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button type="button" variant="destructive" disabled={busy} onClick={() => void confirm()}>
+            {busy ? "…" : "Sign out all devices"}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

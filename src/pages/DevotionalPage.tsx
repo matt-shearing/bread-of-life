@@ -18,9 +18,18 @@ import { DevotionView } from "@/components/devotional/DevotionView";
 import { cn } from "@/lib/cn";
 import { MONTH_NAMES } from "@/lib/day";
 
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isValidDayKey(key: string | null): key is string {
+  if (!key || !/^\d\d-\d\d$/.test(key)) return false;
+  const [m, d] = key.split("-").map(Number);
+  return m >= 1 && m <= 12 && d >= 1 && d <= DAYS_IN_MONTH[m - 1];
+}
+
 function label(key: string): string {
   const [m, d] = key.split("-").map(Number);
-  return `${MONTH_NAMES[m - 1]} ${d}`;
+  const month = MONTH_NAMES[m - 1];
+  return month && Number.isFinite(d) ? `${month} ${d}` : key;
 }
 
 export function DevotionalPage() {
@@ -32,30 +41,41 @@ export function DevotionalPage() {
   const [params] = useSearchParams();
   const linkedDay = params.get("day");
   const linkedIndex = params.get("r");
-  const [dayKey, setDayKey] = useState(linkedDay && /^\d\d-\d\d$/.test(linkedDay) ? linkedDay : mmdd());
+  const [dayKey, setDayKey] = useState(isValidDayKey(linkedDay) ? linkedDay : mmdd());
   const [day, setDay] = useState<DevotionDay | null>(null);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
-    devotionKeys(dev).then(setKeys);
+    let alive = true;
+    devotionKeys(dev).then((k) => {
+      if (alive) setKeys(k);
+    });
+    return () => {
+      alive = false;
+    };
   }, [dev]);
 
   useEffect(() => {
+    let alive = true;
     setLoading(true);
     getDevotionDay(dev, dayKey).then((d) => {
+      if (!alive) return;
       setDay(d);
       const linked = dayKey === linkedDay && linkedIndex != null ? Number(linkedIndex) : NaN;
       setIndex(d ? (Number.isInteger(linked) && linked >= 0 && linked < d.readings.length ? linked : currentReadingIndex(d)) : 0);
       setLoading(false);
     });
+    return () => {
+      alive = false;
+    };
     // The link is read when the day loads, not on every change to it.
   }, [dev, dayKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A link followed while this page is already open (from Now Playing over it).
   useEffect(() => {
-    if (!linkedDay || !/^\d\d-\d\d$/.test(linkedDay)) return;
+    if (!isValidDayKey(linkedDay)) return;
     setDayKey(linkedDay);
     const r = Number(linkedIndex);
     if (linkedDay === dayKey && day && Number.isInteger(r) && r >= 0 && r < day.readings.length) setIndex(r);

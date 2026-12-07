@@ -219,6 +219,91 @@ test("device-only settings are never backed up or imported onto another device",
   assert.equal(await B.db.settings.get("anything.else"), undefined);
 });
 
+test("e2e.check is never exported in a JSON backup or restored from an older backup", async () => {
+  const A = await fresh("A");
+  await seed(A);
+  const on = await A.sync.enableE2E();
+  assert.ok(on.ok);
+  assert.ok(await A.db.settings.get("e2e.check"), "device A has e2e.check locally");
+
+  const file = await A.backup.createBackup("9.9.9");
+  assert.ok(!file.tables.settings.some((s) => s.key === "e2e.check"), "e2e.check is excluded from createBackup()");
+
+  // Simulate an older backup JSON that carried e2e.check from another account/device.
+  file.tables.settings.push({ key: "e2e.check", value: "stale-ciphertext", updatedAt: Date.now() + 1e6 });
+  const B = await fresh("B");
+  const parsed = B.backup.parseBackup(JSON.stringify(file));
+  const plan = await B.backup.previewRestore(parsed);
+  assert.equal(plan.skippedDeviceSettings, 1, "e2e.check is skipped during preview");
+  await B.backup.applyRestore(parsed);
+  assert.equal(await B.db.settings.get("e2e.check"), undefined, "e2e.check is not written on restore");
+  assert.equal(await B.db.outbox.get("settings:e2e.check"), undefined, "e2e.check is not queued on restore");
+  assert.equal((await B.sync.getE2EStatus()).accountEncrypted, false, "unencrypted device is not poisoned");
+});
+
+test("prayers.customCategories validates shape and strips invalid elements without overwriting good local data", async () => {
+  const A = await fresh("custom-cats");
+  await A.db.settings.put({ key: "prayers.customCategories", value: ["existing"] });
+
+  const make = (value, updatedAt = Date.now() + 60_000) =>
+    A.backup.parseBackup(
+      JSON.stringify({
+        app: "bread-of-life",
+        format: 1,
+        tables: { settings: [{ key: "prayers.customCategories", value, updatedAt }] },
+      }),
+    );
+
+  // Non-array malformed value is skipped cleanly; local categories stay intact.
+  await A.backup.applyRestore(make("not-an-array"));
+  assert.deepEqual((await A.db.settings.get("prayers.customCategories")).value, ["existing"]);
+
+  // Non-empty array containing only invalid entries is skipped cleanly; local categories stay intact.
+  await A.backup.applyRestore(make([null, 42, "", "   ", { bad: true }, "personal"]));
+  assert.deepEqual((await A.db.settings.get("prayers.customCategories")).value, ["existing"]);
+
+  // Mixed array keeps valid trimmed non-builtin strings, deduplicated case-insensitively.
+  await A.backup.applyRestore(make(["  church  ", 123, null, "", "personal", "Church", "missions"]));
+  assert.deepEqual((await A.db.settings.get("prayers.customCategories")).value, ["church", "missions"]);
+
+  // An explicit empty array is valid and clears categories when newer.
+  await A.backup.applyRestore(make([], Date.now() + 120_000));
+  assert.deepEqual((await A.db.settings.get("prayers.customCategories")).value, []);
+});
+
+test("duplicate primary keys in one backup file deduplicate by LWW (and merge plans) before comparing against Dexie", async () => {
+  const A = await fresh("dup-ids");
+  const raw = {
+    app: "bread-of-life",
+    format: 1,
+    tables: {
+      journal: [
+        { id: "j1", title: "newer-first", body: "keep me", tags: [], linkedOsis: [], source: "manual", createdAt: 100, updatedAt: 2000 },
+        { id: "j1", title: "older-second", body: "stale", tags: [], linkedOsis: [], source: "manual", createdAt: 100, updatedAt: 1000 },
+        { id: "j2", title: "older-first", body: "stale", tags: [], linkedOsis: [], source: "manual", createdAt: 100, updatedAt: 1000 },
+        { id: "j2", title: "newer-second", body: "keep me too", tags: [], linkedOsis: [], source: "manual", createdAt: 100, updatedAt: 3000 },
+      ],
+      plans: [
+        { planId: "mcheyne", startedAt: 200, completedDays: [0, 1], completedAt: { 0: 200, 1: 300 }, updatedAt: 2000 },
+        { planId: "mcheyne", startedAt: 100, completedDays: [0, 2], completedAt: { 0: 100, 2: 400 }, updatedAt: 1000 },
+      ],
+    },
+  };
+  const parsed = A.backup.parseBackup(JSON.stringify(raw));
+  const plan = await A.backup.previewRestore(parsed);
+  assert.equal(plan.tables.journal.inFile, 2, "duplicate journal rows collapsed before preview");
+  assert.equal(plan.tables.journal.add, 2);
+  assert.equal(plan.tables.plans.inFile, 1, "duplicate plan rows merged before preview");
+  assert.equal(plan.skippedDeviceSettings, 0, "deduped rows are not miscounted as device settings");
+
+  const r = await A.backup.applyRestore(parsed);
+  assert.equal(r.added, 3);
+  assert.equal((await A.db.journal.get("j1")).title, "newer-first", "older duplicate later in array did not overwrite newer");
+  assert.equal((await A.db.journal.get("j2")).title, "newer-second");
+  assert.deepEqual((await A.db.plans.get("mcheyne")).completedDays, [0, 1, 2], "duplicate plans merged per day");
+  assert.equal((await A.db.plans.get("mcheyne")).startedAt, 100);
+});
+
 for (const flavor of ["v0.4.0", "current"]) {
   test(`[${flavor} server] an old backup restored on a signed-in device doesn't beat newer edits on the account`, async () => {
     const srv = await startServer(flavor);
@@ -366,6 +451,10 @@ test("Tiptap HTML converts to clean Markdown", () => {
   assert.equal(md.htmlToMarkdown("Plain words\nwith a break\n\nNew para"), "Plain words\\\nwith a break\n\nNew para");
   assert.equal(md.htmlToMarkdown(""), "");
   assert.equal(md.htmlToMarkdown("<p>caf&eacute; &#233; &#x1F64F;</p>"), "caf&eacute; é 🙏");
+  assert.equal(
+    md.htmlToMarkdown('<p>Read <a href="#bol-verse:Rom.8.28-30">Romans 8:28–30 (BSB)</a> and <a href="https://breadoflife.dev">site</a>.</p>'),
+    "Read **Romans 8:28–30 (BSB)** and [site](https://breadoflife.dev).",
+  );
 });
 
 test("Markdown export: one file per journal entry with front matter, Prayers.md, Notes.md, zipped", async () => {

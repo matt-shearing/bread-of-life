@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { BookOpen, HandHeart, History, Link2, NotebookPen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowUpRight, BookOpen, HandHeart, History, Link2, NotebookPen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { db, type JournalEntry, type Prayer } from "@/db";
 import {
   addJournalEntry,
@@ -11,7 +11,14 @@ import {
   unlinkJournalPrayer,
   updateJournalEntry,
 } from "@/db/repos";
-import { parseOsis, refLabel } from "@/lib/osis";
+import { parseOsis, toOsis } from "@/lib/osis";
+import { loadChapterFor, translationById, verses as chapterVerses } from "@/data/bible";
+import {
+  collapseOsisRanges,
+  parseVerseHref,
+  VERSE_HREF_PREFIX,
+  type ParsedVerseHref,
+} from "@/lib/verseLink";
 import { useUI } from "@/store/ui";
 import { useOpenRef } from "@/lib/useOpenRef";
 import {
@@ -26,9 +33,10 @@ import {
   PageBody,
   PageHeader,
 } from "@/components/ui";
-import { RichEditor } from "@/components/journal/RichEditor";
+import { RichEditor, type RichEditorHandle } from "@/components/journal/RichEditor";
+import { OpenBookDesk } from "@/components/journal/OpenBookDesk";
 import { htmlToText } from "@/lib/htmlToText";
-import { VersePicker } from "@/components/bible/VersePicker";
+import { VersePicker, type VerseInsertResult } from "@/components/bible/VersePicker";
 import { cn } from "@/lib/cn";
 import { safeJournalHtml } from "@/lib/safeHtml";
 import { COARSE_H, showUndoToast, useBackGuard, useConfirm } from "@/components/confirm";
@@ -47,15 +55,11 @@ function useNewDraftTitle(): string | null {
   return snap === "\u0000" ? "" : snap;
 }
 
-function osisToLabel(osis: string) {
-  const p = parseOsis(osis);
-  return p ? refLabel(p.ho, p.chapter, p.verse) : osis;
-}
-
 type DialogState = { id: string | null; mode: "read" | "edit" };
 
 export function JournalPage() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [deskEntry, setDeskEntry] = useState<JournalEntry | null | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
@@ -103,13 +107,23 @@ export function JournalPage() {
           title="Journal"
           subtitle="Reflections, notes, and what God is teaching you."
           actions={
-            <Button onClick={() => setDialog({ id: null, mode: "edit" })}>
-              <Plus size={16} /> New entry
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                className="hidden md:inline-flex"
+                data-testid="open-book-desk-btn"
+                onClick={() => setDeskEntry(null)}
+              >
+                <BookOpen size={16} /> Open Bible + Journal
+              </Button>
+              <Button onClick={() => setDialog({ id: null, mode: "edit" })}>
+                <Plus size={16} /> New entry
+              </Button>
+            </div>
           }
         />
 
-        {newDraft !== null && !dialog && (
+        {newDraft !== null && !dialog && deskEntry === undefined && (
           <button
             type="button"
             data-testid="journal-draft-hint"
@@ -204,10 +218,10 @@ export function JournalPage() {
                       <p className="mt-1 line-clamp-3 text-sm text-muted-foreground">{htmlToText(e.body)}</p>
                     )}
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      {e.linkedOsis.map((o) => (
-                        <Badge key={o} className="gap-1 border-primary/30 text-primary-700 dark:text-primary-300">
+                      {collapseOsisRanges(e.linkedOsis).map((chip) => (
+                        <Badge key={chip.key} className="gap-1 border-primary/30 text-primary-700 dark:text-primary-300">
                           <Link2 size={11} />
-                          {osisToLabel(o)}
+                          {chip.label}
                         </Badge>
                       ))}
                       {(e.linkedPrayerIds?.length ?? 0) > 0 && (
@@ -236,7 +250,22 @@ export function JournalPage() {
         <EntryDialog
           id={dialog.id}
           initialMode={dialog.mode}
+          onOpenInDesk={(entry) => {
+            setDialog(null);
+            setDeskEntry(entry);
+          }}
           onClose={() => setDialog(null)}
+        />
+      )}
+
+      {deskEntry !== undefined && (
+        <OpenBookDesk
+          entry={deskEntry}
+          onSaved={(savedId) => {
+            setDeskEntry(undefined);
+            setDialog({ id: savedId, mode: "read" });
+          }}
+          onClose={() => setDeskEntry(undefined)}
         />
       )}
     </PageBody>
@@ -248,15 +277,20 @@ export function JournalPage() {
 function EntryDialog({
   id,
   initialMode,
+  onOpenInDesk,
   onClose,
 }: {
   id: string | null;
   initialMode: "read" | "edit";
+  onOpenInDesk: (entry: JournalEntry) => void;
   onClose: () => void;
 }) {
   const [curId, setCurId] = useState(id);
   const [mode, setMode] = useState(initialMode);
-  const entry = useLiveQuery(() => (curId ? db.journal.get(curId) : undefined), [curId]);
+  const entry = useLiveQuery(
+    async () => (curId ? (await db.journal.get(curId)) ?? null : undefined),
+    [curId],
+  );
   // The editor registers its "close, but ask first if there are changes" here so
   // the Android back gesture goes through the same path as Escape and Cancel.
   const editorBack = useRef<(() => boolean) | null>(null);
@@ -276,8 +310,8 @@ function EntryDialog({
 
   if (mode === "edit") {
     // For an existing entry, wait until it's loaded before mounting the editor
-    // so the fields initialise from real data.
-    if (curId && entry === undefined) return null;
+    // so the fields initialise from real data (and bail if it vanished).
+    if (curId && !entry) return null;
     return (
       <EntryEditor
         key={curId ?? "new"}
@@ -296,7 +330,14 @@ function EntryDialog({
   }
 
   if (!entry) return null;
-  return <EntryReadView entry={entry} onEdit={() => setMode("edit")} onClose={onClose} />;
+  return (
+    <EntryReadView
+      entry={entry}
+      onEdit={() => setMode("edit")}
+      onOpenInDesk={() => onOpenInDesk(entry)}
+      onClose={onClose}
+    />
+  );
 }
 
 /* --------------------------------- read view ---------------------------------- */
@@ -304,16 +345,19 @@ function EntryDialog({
 function EntryReadView({
   entry,
   onEdit,
+  onOpenInDesk,
   onClose,
 }: {
   entry: JournalEntry;
   onEdit: () => void;
+  onOpenInDesk: () => void;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const { selectVerse } = useUI();
+  const { selectVerse, translation } = useUI();
   const openRef = useOpenRef();
   const [linking, setLinking] = useState(false);
+  const [previewRef, setPreviewRef] = useState<ParsedVerseHref | null>(null);
   const { confirm, confirmElement } = useConfirm();
 
   async function remove() {
@@ -351,8 +395,20 @@ function EntryReadView({
     if (!p) return;
     if (p.verse) selectVerse(p.verse);
     onClose();
-    openRef(p.ho, p.chapter, p.verse, { path: "/journal", label: "your journal" });
+    openRef(p.ho, p.chapter, p.verse, { path: `/journal?open=${entry.id}`, label: "your journal" });
   }
+
+  function handleBodyClick(e: React.MouseEvent<HTMLDivElement>) {
+    const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (!href || !href.includes(VERSE_HREF_PREFIX)) return;
+    e.preventDefault();
+    const parsed = parseVerseHref(href);
+    if (parsed) setPreviewRef(parsed);
+  }
+
+  const collapsedChips = useMemo(() => collapseOsisRanges(entry.linkedOsis), [entry.linkedOsis]);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -364,6 +420,7 @@ function EntryReadView({
 
         {htmlToText(entry.body) ? (
           <div
+            onClick={handleBodyClick}
             className="prose-journal max-h-[45vh] overflow-y-auto text-sm"
             dangerouslySetInnerHTML={{ __html: safeJournalHtml(entry.body) }}
           />
@@ -371,24 +428,33 @@ function EntryReadView({
           <p className="text-sm italic text-muted-foreground">No text yet — tap Edit to write.</p>
         )}
 
-        {entry.linkedOsis.length > 0 && (
+        {previewRef && (
+          <InlineVersePreview
+            parsed={previewRef}
+            translationId={translation}
+            onOpenInBible={() => openPassage(toOsis(previewRef.ho, previewRef.chapter, previewRef.verse))}
+            onClose={() => setPreviewRef(null)}
+          />
+        )}
+
+        {collapsedChips.length > 0 && (
           <div>
             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <BookOpen size={13} /> Linked verses
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {entry.linkedOsis.map((o) => (
+              {collapsedChips.map((chip) => (
                 <button
-                  key={o}
+                  key={chip.key}
                   type="button"
-                  onClick={() => openPassage(o)}
+                  onClick={() => openPassage(chip.key)}
                   className={cn(
                     "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-2.5 py-0.5 text-xs text-primary-700 hover:bg-primary/10 dark:text-primary-300",
                     CHIP_TOUCH,
                   )}
                 >
                   <Link2 size={11} />
-                  {osisToLabel(o)}
+                  {chip.label}
                 </button>
               ))}
             </div>
@@ -450,6 +516,13 @@ function EntryReadView({
           </Button>
           <Button variant="ghost" className={COARSE_H} onClick={onClose}>
             Close
+          </Button>
+          <Button
+            variant="outline"
+            className={cn("hidden md:inline-flex", COARSE_H)}
+            onClick={onOpenInDesk}
+          >
+            <BookOpen size={15} /> Open in desk
           </Button>
           <Button className={COARSE_H} onClick={onEdit}>
             <Pencil size={15} /> Edit
@@ -520,11 +593,37 @@ function EntryEditor({
   const [tags, setTags] = useState(start.tags);
   const [linkedOsis, setLinkedOsis] = useState<string[]>(start.linkedOsis);
   const [editorKey, setEditorKey] = useState(0);
-  const [picking, setPicking] = useState(false);
+  const [pickerMode, setPickerMode] = useState<"insert" | "tag" | null>(null);
   const [saving, setSaving] = useState(false);
+  const editorRef = useRef<RichEditorHandle | null>(null);
   const { confirm, confirmElement } = useConfirm();
   const titleId = useId();
   const tagsId = useId();
+
+  const collapsedChips = useMemo(() => collapseOsisRanges(linkedOsis), [linkedOsis]);
+
+  function mergeLinkedOsis(additions: string[]) {
+    setLinkedOsis((prev) => {
+      const seen = new Set(prev);
+      const next = [...prev];
+      for (const o of additions) {
+        if (!seen.has(o)) {
+          seen.add(o);
+          next.push(o);
+        }
+      }
+      return next;
+    });
+  }
+
+  function handleVerseInsert(result: VerseInsertResult) {
+    setPickerMode(null);
+    mergeLinkedOsis(result.osis);
+    // Defer one frame so the nested VersePicker dialog releases focus back cleanly before Tiptap focuses.
+    requestAnimationFrame(() => {
+      editorRef.current?.insertVerseHtml(result.html, result.style);
+    });
+  }
 
   const current: EditorFields = { title, body, tags, linkedOsis };
   const dirty = !sameFields(current, initial);
@@ -676,7 +775,14 @@ function EntryEditor({
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
-        <RichEditor key={editorKey} value={body} onChange={setBody} label="Journal entry" />
+        <RichEditor
+          ref={editorRef}
+          key={editorKey}
+          value={body}
+          onChange={setBody}
+          label="Journal entry"
+          onInsertVerse={() => setPickerMode("insert")}
+        />
         <div className="grid gap-1.5">
           <label htmlFor={tagsId} className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Tags
@@ -690,35 +796,48 @@ function EntryEditor({
         </div>
 
         <div>
-          <div className="mb-1.5 flex items-center gap-2">
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Linked verses
             </span>
             <button
               type="button"
-              onClick={() => setPicking(true)}
+              onClick={() => setPickerMode("insert")}
               className={cn(
-                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-primary-700 hover:bg-accent dark:text-primary-300",
+                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/35 bg-primary/5 px-2.5 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary/15 dark:text-primary-300",
                 CHIP_TOUCH,
               )}
             >
-              <BookOpen size={12} /> Tag in the Bible
+              <BookOpen size={12} /> Insert from Bible
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickerMode("tag")}
+              className={cn(
+                "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+                CHIP_TOUCH,
+              )}
+            >
+              <Link2 size={12} /> Tag only
             </button>
           </div>
-          {linkedOsis.length > 0 && (
+          {collapsedChips.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
-              {linkedOsis.map((o) => (
+              {collapsedChips.map((chip) => (
                 <button
-                  key={o}
+                  key={chip.key}
                   type="button"
-                  aria-label={`Remove ${osisToLabel(o)}`}
-                  onClick={() => setLinkedOsis((prev) => prev.filter((x) => x !== o))}
+                  aria-label={`Remove ${chip.label}`}
+                  onClick={() => {
+                    const drop = new Set(chip.osisList);
+                    setLinkedOsis((prev) => prev.filter((x) => !drop.has(x)));
+                  }}
                   className={cn(
                     "inline-flex min-h-[28px] items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-2.5 py-0.5 text-xs text-primary-700 hover:bg-primary/10 dark:text-primary-300",
                     CHIP_TOUCH,
                   )}
                 >
-                  {osisToLabel(o)}
+                  {chip.label}
                   <X size={11} />
                 </button>
               ))}
@@ -742,17 +861,108 @@ function EntryEditor({
         {confirmElement}
       </DialogContent>
 
-      {picking && (
+      {pickerMode && (
         <VersePicker
-          initial={linkedOsis}
+          mode={pickerMode}
+          initial={pickerMode === "tag" ? linkedOsis : []}
+          onInsert={handleVerseInsert}
           onConfirm={(osis) => {
-            setLinkedOsis(osis);
-            setPicking(false);
+            if (pickerMode === "tag") setLinkedOsis(osis);
+            else mergeLinkedOsis(osis);
+            setPickerMode(null);
           }}
-          onClose={() => setPicking(false)}
+          onClose={() => setPickerMode(null)}
         />
       )}
     </Dialog>
+  );
+}
+
+/* ---------------------------- inline verse preview ---------------------------- */
+
+function InlineVersePreview({
+  parsed,
+  translationId,
+  onOpenInBible,
+  onClose,
+}: {
+  parsed: ParsedVerseHref;
+  translationId: string;
+  onOpenInBible: () => void;
+  onClose: () => void;
+}) {
+  const [verses, setVerses] = useState<{ n: number; text: string }[] | null>(null);
+  const [shownShort, setShownShort] = useState(() => translationById(translationId)?.short ?? "BSB");
+
+  useEffect(() => {
+    let alive = true;
+    setVerses(null);
+    loadChapterFor(translationId, parsed.ho, parsed.chapter).then(async (res) => {
+      const ch = res.chapter ?? (translationId !== "BSB" ? (await loadChapterFor("BSB", parsed.ho, parsed.chapter)).chapter : null);
+      if (!alive) return;
+      setShownShort(res.chapter ? (translationById(translationId)?.short ?? "BSB") : "BSB");
+      if (!ch) {
+        setVerses([]);
+        return;
+      }
+      const all = chapterVerses(ch);
+      if (parsed.verse == null) {
+        setVerses(all.slice(0, 6));
+      } else {
+        const end = parsed.verseEnd ?? parsed.verse;
+        setVerses(all.filter((v) => v.n >= parsed.verse! && v.n <= end));
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [parsed, translationId]);
+
+  return (
+    <div
+      data-testid="inline-verse-preview"
+      className="rounded-lg border border-primary/35 bg-primary/5 p-3 text-sm"
+    >
+      <div className="mb-1.5 flex items-center gap-2">
+        <BookOpen size={14} className="shrink-0 text-primary-700 dark:text-primary-400" />
+        <span className="font-serif font-semibold">
+          {parsed.label} <span className="font-sans text-xs font-normal text-muted-foreground">({shownShort})</span>
+        </span>
+        <button
+          type="button"
+          onClick={onOpenInBible}
+          className="ml-auto inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary/15 dark:text-primary-300"
+        >
+          Read in Bible <ArrowUpRight size={12} />
+        </button>
+        <button
+          type="button"
+          aria-label="Close verse preview"
+          onClick={onClose}
+          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <X size={13} />
+        </button>
+      </div>
+      {verses === null ? (
+        <p className="font-serif text-xs text-muted-foreground">Loading passage…</p>
+      ) : verses.length === 0 ? (
+        <p className="text-xs text-muted-foreground">Couldn’t load this passage.</p>
+      ) : (
+        <div className="max-h-36 space-y-1 overflow-y-auto font-serif text-sm leading-relaxed text-foreground/90">
+          {verses.map((v) => (
+            <p key={v.n}>
+              {verses.length > 1 && (
+                <sup className="mr-1 font-sans text-[10px] font-semibold text-primary-700 dark:text-primary-400">
+                  {v.n}
+                </sup>
+              )}
+              {v.text}
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

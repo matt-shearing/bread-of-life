@@ -11,6 +11,8 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
+  AlertCircle,
+  BookmarkPlus,
   BookOpen,
   Check,
   ChevronDown,
@@ -29,6 +31,7 @@ import {
 } from "lucide-react";
 import {
   canSetRate,
+  getAudioState,
   jumpTo,
   next,
   prev,
@@ -39,9 +42,11 @@ import {
   useAudioSelector,
   type Track,
 } from "@/audio/controller";
+import { addAudioPin, estimateVerseFromProgress } from "@/audio/pins";
 import { speeds as SPEEDS } from "@/audio/speeds.json";
 import { groupDayReadings, type ReadingGroup } from "@/audio/readingGroups";
 import { playDevotionalReading } from "@/audio/devotionalAudio";
+import { getChapter, loadChapterFor, translationById, verses, type Chapter } from "@/data/bible";
 import { mmdd } from "@/data/devotional";
 import { getAnyPlan, type Plan } from "@/data/plans";
 import { db } from "@/db";
@@ -132,20 +137,51 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
   }));
   const navigate = useNavigate();
   const goTo = useUI((s) => s.goTo);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [rightTab, setRightTab] = useState<"queue" | "text">("queue");
 
   const devo = track.devotional;
   const isDay = !devo && track.planId != null && track.planDay != null;
   const day = useDayReadings(isDay ? track.planId! : null, isDay ? track.planDay! : null);
 
-  // Escape closes; focus lands on the close control and returns on the way out.
+  // Escape closes, Tab cycles inside the modal, and focus restores on the way out.
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     closeRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === "Tab") {
+        const root = dialogRef.current;
+        if (!root) return;
+        const active = document.activeElement as HTMLElement | null;
+        // Let an open Radix popover (Speed / Sleep) manage its own focus while inside it.
+        if (active?.closest("[data-radix-popper-content-wrapper]")) return;
+        const focusables = Array.from(
+          root.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true" && el.offsetParent !== null);
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (!active || active === first || !root.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !root.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -192,9 +228,13 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
   // While today's Morning reading plays, offer the Evening one (nothing more: no list).
   const eveningLater = devo?.slot === "morning" && devo.day === mmdd();
   const hasList = isDay ? (day.groups?.length ?? 0) > 0 : queue.length > 1;
+  const canReadText = !devo && !!track.ho && track.chapter > 0;
+  const hasRightPane = hasList || canReadText;
+  const activeRightTab = !hasList ? "text" : !canReadText ? "queue" : rightTab;
 
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-40 lg:flex lg:items-center lg:justify-center lg:p-8"
       role="dialog"
       aria-modal="true"
@@ -213,7 +253,7 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
           "relative flex h-full w-full flex-col overflow-hidden bg-background",
           "motion-safe:animate-sheet-up lg:motion-safe:animate-panel-in",
           "lg:h-[min(720px,calc(100dvh-4rem))] lg:rounded-2xl lg:border lg:border-border lg:shadow-2xl",
-          hasList ? "lg:max-w-5xl" : "lg:max-w-md",
+          hasRightPane ? "lg:max-w-5xl" : "lg:max-w-md",
         )}
       >
         {/* Warm amber glow from the top — the app's primary, nothing new. */}
@@ -233,7 +273,7 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
               ref={closeRef}
               onClick={onClose}
               aria-label="Close Now Playing"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
             >
               <ChevronDown className="lg:hidden" style={{ width: 24, height: 24 }} />
               <X className="hidden lg:block" style={{ width: 20, height: 20 }} />
@@ -248,7 +288,7 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
               onClick={openInReader}
               aria-label={devo ? "Open the devotional" : isDay ? "Open today's reading" : `Open ${track.title} in the Bible`}
               title={devo ? "Open the devotional" : isDay ? "Open today's reading" : "Open in the Bible"}
-              className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
             >
               <BookOpen style={{ width: 20, height: 20 }} />
             </button>
@@ -259,7 +299,7 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
           data-np-scroll
           className={cn(
             "relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(env(safe-area-inset-bottom)+1rem)]",
-            hasList && "md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:overflow-hidden lg:pb-0",
+            hasRightPane && "md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:overflow-hidden lg:pb-0",
           )}
         >
           {/* ------------------------------- player ------------------------------ */}
@@ -315,14 +355,15 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
               </RoundButton>
             </div>
 
-            {/* Secondary: speed, sleep timer, next reading */}
+            {/* Secondary: pin moment, speed, sleep timer, next reading */}
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              {canReadText && <PinMomentButton track={track} />}
               {canSetRate && <SpeedControl />}
               <SleepControl />
               {eveningLater && (
                 <button
                   onClick={() => void playDevotionalReading(devo.devotionalId, devo.day, 1)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium text-foreground shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium text-foreground shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11"
                 >
                   <Sunset style={{ width: 16, height: 16 }} className="text-primary-600 dark:text-primary-400" />
                   Later today: Evening
@@ -332,7 +373,7 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
                 <button
                   onClick={() => nextReadingIndex >= 0 && jumpTo(nextReadingIndex)}
                   disabled={nextReadingIndex < 0}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium text-foreground shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium text-foreground shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [@media(pointer:coarse)]:h-11"
                 >
                   <ChevronsRight style={{ width: 17, height: 17 }} className="text-primary-600 dark:text-primary-400" />
                   Next reading
@@ -341,14 +382,54 @@ function NowPlayingSheet({ track, onClose }: { track: Track; onClose: () => void
             </div>
           </section>
 
-          {/* -------------------------------- list ------------------------------- */}
-          {hasList && (
-            <section className="border-t border-border/70 md:overflow-y-auto md:border-l md:border-t-0 md:bg-card/40">
-              {isDay ? (
-                <DayList track={track} day={day} />
-              ) : (
-                <UpNextList queue={queue} index={index} />
+          {/* ---------------------- up next / chapter text ----------------------- */}
+          {hasRightPane && (
+            <section className="flex flex-col border-t border-border/70 md:min-h-0 md:border-l md:border-t-0 md:bg-card/40">
+              {hasList && canReadText && (
+                <div className="shrink-0 border-b border-border/60 px-4 py-3 md:px-6">
+                  <div
+                    role="tablist"
+                    aria-label="Follow along or view queue"
+                    className="grid grid-cols-2 rounded-full border border-border bg-muted/60 p-1"
+                  >
+                    <button
+                      role="tab"
+                      aria-selected={activeRightTab === "queue"}
+                      onClick={() => setRightTab("queue")}
+                      className={cn(
+                        "rounded-full px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9",
+                        activeRightTab === "queue"
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Up next
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={activeRightTab === "text"}
+                      onClick={() => setRightTab("text")}
+                      className={cn(
+                        "rounded-full px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9",
+                        activeRightTab === "text"
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Chapter text
+                    </button>
+                  </div>
+                </div>
               )}
+              <div className="md:min-h-0 md:flex-1 md:overflow-y-auto">
+                {activeRightTab === "text" ? (
+                  <ChapterFollowAlong track={track} onOpenInReader={openInReader} />
+                ) : isDay ? (
+                  <DayList track={track} day={day} />
+                ) : (
+                  <UpNextList queue={queue} index={index} />
+                )}
+              </div>
             </section>
           )}
         </div>
@@ -568,6 +649,80 @@ function Scrubber() {
   );
 }
 
+function PinMomentButton({ track }: { track: Track }) {
+  const [status, setStatus] = useState<"idle" | "pinned" | "error">("idle");
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  async function onPin() {
+    // Capture the exact timestamp synchronously without pausing playback.
+    const { currentTime, duration } = getAudioState();
+    const ch = await getChapter(track.ho, track.chapter).catch(() => null);
+    const verseCount = ch ? verses(ch).length : 0;
+    const estimatedVerse = estimateVerseFromProgress(currentTime, duration, verseCount);
+    const res = addAudioPin({
+      ho: track.ho,
+      chapter: track.chapter,
+      label: track.title,
+      positionSec: currentTime,
+      durationSec: duration,
+      estimatedVerse,
+    });
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    if (res.ok) {
+      setStatus("pinned");
+      setErrorText(null);
+      timerRef.current = setTimeout(() => setStatus("idle"), 2000);
+    } else {
+      setStatus("error");
+      setErrorText(res.error);
+      timerRef.current = setTimeout(() => {
+        setStatus("idle");
+        setErrorText(null);
+      }, 4000);
+    }
+  }
+
+  return (
+    <button
+      onClick={() => void onPin()}
+      title={status === "error" ? (errorText ?? "Couldn’t save pin") : undefined}
+      aria-label={
+        status === "pinned"
+          ? `Pinned ${track.title}`
+          : status === "error"
+            ? "Couldn’t save pin"
+            : `Pin this moment in ${track.title}`
+      }
+      className={cn(
+        "inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11",
+        status === "pinned"
+          ? "border-primary/50 bg-primary/15 text-primary-800 dark:text-primary-200"
+          : status === "error"
+            ? "border-destructive/50 bg-destructive/10 text-destructive"
+            : "border-border bg-card/70 text-foreground hover:border-primary/40 hover:bg-primary/5",
+      )}
+    >
+      {status === "pinned" ? (
+        <Check style={{ width: 15, height: 15 }} className="text-primary-700 dark:text-primary-300" strokeWidth={2.5} />
+      ) : status === "error" ? (
+        <AlertCircle style={{ width: 15, height: 15 }} className="text-destructive" />
+      ) : (
+        <BookmarkPlus style={{ width: 15, height: 15 }} className="text-primary-600 dark:text-primary-400" />
+      )}
+      <span aria-live="polite">
+        {status === "pinned" ? "Pinned ✓" : status === "error" ? "Couldn’t save pin" : "Pin moment"}
+      </span>
+    </button>
+  );
+}
+
 function SpeedControl() {
   const rate = useAudioSelector((s) => s.rate);
   const [open, setOpen] = useState(false);
@@ -576,7 +731,7 @@ function SpeedControl() {
       <PopoverTrigger asChild>
         <button
           aria-label={`Playback speed ${rate}×`}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium tabular-nums shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-3.5 text-sm font-medium tabular-nums shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:h-11"
         >
           <Gauge style={{ width: 16, height: 16 }} className="text-primary-600 dark:text-primary-400" />
           {rate}×
@@ -905,6 +1060,115 @@ function UpNextList({ queue, index }: { queue: Track[]; index: number }) {
         <p className="mt-3 px-1 text-xs text-muted-foreground">
           …and {more} more{queue[queue.length - 1] ? `, through to ${queue[queue.length - 1].title}` : ""}.
         </p>
+      )}
+    </div>
+  );
+}
+
+/* ============================ chapter text follow ============================ */
+
+function ChapterFollowAlong({ track, onOpenInReader }: { track: Track; onOpenInReader: () => void }) {
+  const translation = useUI((s) => s.translation);
+  const fontScale = useUI((s) => s.fontScale);
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    chapter: Chapter | null;
+    shownTranslation: string;
+    fellBack: boolean;
+  } | null>(null);
+
+  const key = `${translation}:${track.ho}:${track.chapter}`;
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const primary = await loadChapterFor(translation, track.ho, track.chapter);
+      if (!alive) return;
+      if (primary.chapter) {
+        setLoaded({ key, chapter: primary.chapter, shownTranslation: translation, fellBack: false });
+        return;
+      }
+      if (translation !== "BSB") {
+        const fallback = await loadChapterFor("BSB", track.ho, track.chapter);
+        if (!alive) return;
+        setLoaded({ key, chapter: fallback.chapter, shownTranslation: "BSB", fellBack: !!fallback.chapter });
+        return;
+      }
+      setLoaded({ key, chapter: null, shownTranslation: translation, fellBack: false });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [key, translation, track.ho, track.chapter]);
+
+  const isCurrent = loaded?.key === key;
+  const chapter = isCurrent ? loaded.chapter : null;
+  const shownTranslation = isCurrent ? loaded.shownTranslation : translation;
+  const fellBack = isCurrent ? loaded.fellBack : false;
+  const verseCount = useMemo(() => (chapter ? verses(chapter).length : 0), [chapter]);
+  const approxVerse = useAudioSelector((s) => estimateVerseFromProgress(s.currentTime, s.duration, verseCount));
+  const transMeta = translationById(shownTranslation);
+  const notice = chapter?.copyright ?? (transMeta && transMeta.notice !== "Public Domain" ? transMeta.notice : undefined);
+
+  return (
+    <div className="px-5 py-5 md:px-7 md:py-6">
+      <div className="flex items-start justify-between gap-3 border-b border-border/60 pb-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h3 className="truncate font-serif text-lg font-bold">{track.title}</h3>
+            <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
+              {transMeta?.short ?? shownTranslation}
+            </span>
+          </div>
+          {fellBack && (
+            <p className="mt-0.5 text-xs text-muted-foreground">Showing BSB offline while your chosen translation is unavailable.</p>
+          )}
+        </div>
+        <button
+          onClick={onOpenInReader}
+          className="shrink-0 rounded-full border border-border bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11"
+        >
+          Open in Bible
+        </button>
+      </div>
+
+      {!isCurrent ? (
+        <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+          <Loader2 style={{ width: 16, height: 16 }} className="animate-spin" />
+          Loading chapter…
+        </div>
+      ) : !chapter ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">Chapter text is unavailable for this track.</p>
+      ) : (
+        <article
+          className="mt-4 space-y-2.5 font-serif leading-[1.85] text-foreground/95"
+          style={{ fontSize: `${Math.round(16 * Math.max(0.85, Math.min(1.25, fontScale)))}px` }}
+        >
+          {chapter.items.map((item, i) =>
+            item.t === "h" ? (
+              <h4
+                key={`h-${i}`}
+                className="pt-3 font-sans text-xs font-semibold uppercase tracking-[0.11em] text-primary-700 first:pt-0 dark:text-primary-300"
+              >
+                {item.text}
+              </h4>
+            ) : (
+              <p
+                key={`v-${item.n}-${i}`}
+                className={cn(
+                  "rounded-md px-1.5 py-0.5 -mx-1.5 transition-colors",
+                  approxVerse === item.n && "bg-primary/[0.08] dark:bg-primary/[0.14]",
+                )}
+              >
+                <sup className="mr-1.5 select-none font-sans text-[11px] font-semibold tabular-nums text-primary-700/80 dark:text-primary-400/80">
+                  {item.n}
+                </sup>
+                {item.text}
+              </p>
+            ),
+          )}
+          {notice && <p className="pt-4 font-sans text-[11px] leading-relaxed text-muted-foreground">{notice}</p>}
+        </article>
       )}
     </div>
   );

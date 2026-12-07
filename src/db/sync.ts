@@ -197,6 +197,9 @@ export async function serverFeatures(base: string): Promise<ServerFeatures> {
 
 /* ----------------------------------- auth ------------------------------------ */
 
+/** Monotonic generation incremented on sign-out and account sign-in/switch so in-flight rounds never write into a newer session. */
+let sessionGen = 0;
+
 async function hasLocalData(): Promise<boolean> {
   for (const t of SYNCED_TABLES) {
     if (t === "settings" || t === "apiKeys") continue; // preferences and keys exist on every device
@@ -234,6 +237,8 @@ async function authRequest(
   const currentAccount = s.email ? accountKey(s.mode, s.url, s.email) : null;
   const previous = s.lastAccount ?? currentAccount; // signed in before v0.5 recorded lastAccount
   const switching = previous !== null && previous !== account;
+  // Invalidate any in-flight sync round before mutating session state or switching accounts.
+  const gen = ++sessionGen;
   // Data on this device may belong to the previous account. Don't upload it into this
   // one until the user says so.
   const needsAccountChoice = switching && (await hasLocalData());
@@ -254,17 +259,19 @@ async function authRequest(
   if (switching) {
     await db.outbox.clear(); // the previous account's queue
     await db.syncHeld.clear();
-    // The previous account's encryption marker; this account's arrives with its first pull.
-    await db.transaction("rw", db.settings, async (tx) => {
+    // The previous account's encryption marker and synced API-key mirror; this account's arrive with its first pull.
+    await db.transaction("rw", [db.settings, db.apiKeys], async (tx) => {
       untracked(tx);
       await db.settings.delete(E2E_CHECK_KEY);
+      await db.apiKeys.clear();
     });
+    emitAccountChange();
   }
-  if (!needsAccountChoice) {
+  if (!needsAccountChoice && gen === sessionGen) {
     // First sign-in on this account: enqueue ALL existing local rows so pre-sync data
     // actually uploads (the outbox otherwise only ever sees NEW edits).
     await backfillIfNeeded();
-    void syncNow();
+    if (gen === sessionGen) void syncNow();
   }
   return { ok: true, needsAccountChoice };
 }
@@ -288,9 +295,16 @@ export async function resolveAccountChoice(choice: "upload" | "keep-local"): Pro
 }
 
 export async function signOut(): Promise<void> {
-  // Clear the account AND the backfill marker: signing out empties the outbox, so
-  // any next sign-in (even the same account) must re-backfill to stay trustworthy.
-  // `lastAccount` stays, so signing in to a different account can be noticed.
+  // Bump sessionGen immediately so any in-flight sync round aborts before writing.
+  // Keep `outbox` delete tombstones intact across same-account sign-out (cleared only
+  // when switching to a different account or deleting the account) so offline deletes
+  // are never resurrected on re-sign-in; `backfilledFor` is reset so existing rows still
+  // re-enqueue. `lastAccount` stays, so signing in to a different account can be noticed.
+  sessionGen++;
+  if (debounce) {
+    clearTimeout(debounce);
+    debounce = null;
+  }
   const s = await getState();
   await setState({
     lastAccount: s.lastAccount ?? (s.email ? accountKey(s.mode, s.url, s.email) : null),
@@ -303,8 +317,21 @@ export async function signOut(): Promise<void> {
     pendingAccountChoice: false,
     keyMismatch: false,
   });
-  await db.outbox.clear();
+  await db.transaction("rw", db.outbox, async () => {
+    const entries = await db.outbox.toArray();
+    const dropKeys: string[] = [];
+    const resetDeletes: OutboxEntry[] = [];
+    for (const e of entries) {
+      if (e.op !== "delete") dropKeys.push(e.key);
+      else if (e.sent || e.tries || e.stuck) {
+        resetDeletes.push({ key: e.key, table: e.table, id: e.id, op: "delete", at: e.at, ...(e.stamp !== undefined ? { stamp: e.stamp } : {}) });
+      }
+    }
+    if (dropKeys.length) await db.outbox.bulkDelete(dropKeys);
+    if (resetDeletes.length) await db.outbox.bulkPut(resetDeletes);
+  });
   await db.syncHeld.clear();
+  emitAccountChange();
 }
 
 /** Decoded token claims (the server signs them; we only read the timestamps). */
@@ -318,11 +345,12 @@ function tokenClaims(token: string): { iat?: number; exp?: number } {
 }
 
 /** Swap a token without an expiry, or one older than a week, for a fresh one. */
-async function refreshTokenIfDue(base: string, s: SyncState, f: ServerFeatures): Promise<SyncState> {
-  if (!f.features.has("refresh") || !s.token) return s;
+async function refreshTokenIfDue(base: string, s: SyncState, f: ServerFeatures, gen: number): Promise<SyncState> {
+  if (!f.features.has("refresh") || !s.token || gen !== sessionGen) return s;
   const { iat, exp } = tokenClaims(s.token);
   if (exp && iat && Date.now() - iat < 7 * 86_400_000) return s;
   const res = await api<{ token?: string }>(base, "/auth/refresh", {}, s.token);
+  if (gen !== sessionGen) return s;
   return res.ok && res.data?.token ? setState({ token: res.data.token }) : s;
 }
 
@@ -357,8 +385,10 @@ export async function signOutEverywhere(): Promise<{ ok: boolean; error?: string
 
 /** Change the account password. Other devices are signed out; this one stays signed in. */
 export async function changePassword(current: string, next: string): Promise<{ ok: boolean; error?: string }> {
+  const gen = sessionGen;
   const res = await accountCall("/auth/password", { current, next });
   if (!res.ok || !res.data?.token) return { ok: false, error: accountError(res, "Couldn't change the password.") };
+  if (gen !== sessionGen) return { ok: false, error: "Signed out." };
   await setState({ token: res.data.token, authError: false });
   return { ok: true };
 }
@@ -371,6 +401,7 @@ export async function deleteAccount(password: string): Promise<{ ok: boolean; er
   const res = await accountCall("/account/delete", { password });
   if (!res.ok) return { ok: false, error: accountError(res, "Couldn't delete the account.") };
   await signOut();
+  await db.outbox.clear();
   await setState({ lastAccount: null });
   return { ok: true };
 }
@@ -423,12 +454,14 @@ export async function enqueueAll(
         untracked(tx);
         const rows = (await db.table(t).toArray()) as Record<string, unknown>[];
         const entries: OutboxEntry[] = [];
+        const bumped: Record<string, unknown>[] = [];
         for (const r of rows) {
           const id = String(r[keyPath]);
           if (!syncsRow(t, id)) continue;
           entries.push({ key: `${t}:${id}`, table: t, id, op: "upsert", at: nextOutboxAt() });
+          if (bump) bumped.push({ ...r, updatedAt: Math.max(2, nextStamp(r.updatedAt ?? 1)) });
         }
-        if (bump) await db.table(t).bulkPut(rows.filter((r) => r.updatedAt != null).map((r) => ({ ...r, updatedAt: Number(r.updatedAt) + 1 })));
+        if (bumped.length) await db.table(t).bulkPut(bumped);
         if (entries.length) await db.outbox.bulkPut(entries);
         done += rows.length;
       });
@@ -464,7 +497,7 @@ export interface RemoteChange {
   data: Record<string, unknown> | null;
 }
 
-type Outcome = "ok" | "auth" | "offline";
+export type Outcome = "ok" | "auth" | "offline";
 interface Outgoing {
   entry: OutboxEntry;
   change: RemoteChange;
@@ -509,11 +542,13 @@ async function buildOutgoing(entries: OutboxEntry[], keyMismatch = false): Promi
       drop.push(e); // a device-local setting queued by an older version
       continue;
     }
-    // The account encrypts but this device has no key: hold personal content back
-    // rather than upload it readable. It goes once the recovery phrase is entered.
-    if (ENCRYPTED_TABLES.has(e.table) && !key && encrypted) continue;
+    // The account encrypts but this device has no key, or holds the wrong key: hold
+    // personal upserts back rather than upload plaintext or wrong-key ciphertext.
+    if (ENCRYPTED_TABLES.has(e.table) && e.op !== "delete" && ((!key && encrypted) || keyMismatch)) continue;
     // Secrets go only encrypted, and only with the key the account's other devices hold.
     if (ALWAYS_ENCRYPTED_TABLES.has(e.table) && e.op !== "delete" && (!key || keyMismatch)) continue;
+    // Never overwrite the server's e2e.check while this device is known to hold the wrong key.
+    if (e.table === "settings" && e.id === E2E_CHECK_KEY && e.op !== "delete" && keyMismatch) continue;
     byTable.set(e.table, [...(byTable.get(e.table) ?? []), e]);
   }
   for (const [table, list] of byTable) {
@@ -545,9 +580,10 @@ async function buildOutgoing(entries: OutboxEntry[], keyMismatch = false): Promi
 type Settle = { entry: OutboxEntry; action: "delete" } | { entry: OutboxEntry; action: "sent"; updatedAt: number } | { entry: OutboxEntry; action: "fail" };
 
 /** Apply push results to outbox entries that are still exactly as they were sent. */
-async function settle(items: Settle[]): Promise<void> {
-  if (!items.length) return;
+async function settle(items: Settle[], gen?: number): Promise<void> {
+  if (!items.length || (gen !== undefined && gen !== sessionGen)) return;
   await db.transaction("rw", db.outbox, async () => {
+    if (gen !== undefined && gen !== sessionGen) return;
     const current = await db.outbox.bulkGet(items.map((it) => it.entry.key));
     const deletes: string[] = [];
     const puts: OutboxEntry[] = [];
@@ -594,12 +630,14 @@ interface PushResponse {
  * Store the server's clamped stamp on our own row, so a later edit from a device with a
  * correct clock (stamped after the server's copy) also wins here.
  */
-async function adoptStamps(items: Outgoing[], adjusted: NonNullable<PushResponse["adjusted"]>): Promise<void> {
+async function adoptStamps(items: Outgoing[], adjusted: NonNullable<PushResponse["adjusted"]>, gen?: number): Promise<void> {
   const sent = new Map(items.map((i) => [i.entry.key, i]));
   for (const a of adjusted) {
+    if (gen !== undefined && gen !== sessionGen) return;
     const it = sent.get(`${a.table}:${a.id}`);
     if (!it || it.change.deleted) continue;
     await db.transaction("rw", [db.table(a.table), db.outbox], async (tx) => {
+      if (gen !== undefined && gen !== sessionGen) return;
       untracked(tx);
       const cur = await db.outbox.get(it.entry.key);
       if (cur && cur.at !== it.entry.at) return; // edited since: its next push decides
@@ -609,7 +647,15 @@ async function adoptStamps(items: Outgoing[], adjusted: NonNullable<PushResponse
   }
 }
 
-async function pushChunk(base: string, s: SyncState, f: ServerFeatures, items: Outgoing[]): Promise<Outcome> {
+async function pushChunk(
+  base: string,
+  s: SyncState,
+  f: ServerFeatures,
+  items: Outgoing[],
+  gen: number,
+  deletedAt: Map<string, number>,
+): Promise<Outcome> {
+  if (gen !== sessionGen) return "ok";
   const reportsRejects = f.features.has("rejected");
   const res = await api<PushResponse>(
     base,
@@ -617,14 +663,36 @@ async function pushChunk(base: string, s: SyncState, f: ServerFeatures, items: O
     { changes: items.map((i) => i.change), ...(reportsRejects ? { deviceId: s.deviceId } : {}) },
     s.token,
   );
+  if (gen !== sessionGen) return "ok";
   if (res.status === 401) return "auth";
   if (res.ok) {
     if (reportsRejects && Array.isArray(res.data?.rejected)) {
       const rejected = new Map(res.data!.rejected.map((r) => [`${r.table}:${r.id}`, r]));
+      // If our e2e.check lost a race with another device, adopt the server's winning check
+      // unconditionally (even if its stamp is earlier than our losing candidate).
+      const staleE2E = res.data!.rejected.find(
+        (r) => r.table === "settings" && r.id === E2E_CHECK_KEY && r.reason === "stale" && r.current && !r.current.deleted && r.current.data,
+      );
+      if (staleE2E?.current?.data) {
+        if (gen !== sessionGen) return "ok";
+        await db.transaction("rw", db.settings, async (tx) => {
+          if (gen !== sessionGen) return;
+          untracked(tx);
+          await db.settings.put({ ...staleE2E.current!.data!, key: E2E_CHECK_KEY, updatedAt: staleE2E.current!.updatedAt } as never);
+        });
+        const key = loadDataKey();
+        if (key && !(await checkMatches(key, staleE2E.current.data.value)) && gen === sessionGen) {
+          await setMismatch(true);
+        }
+      }
       // The server's newer copies win (last write wins); adopt them.
-      const current = res.data!.rejected.flatMap((r) => (r.reason === "stale" && r.current ? [r.current] : []));
-      if (current.length) await applyRemote(current);
-      if (Array.isArray(res.data!.adjusted) && res.data!.adjusted.length) await adoptStamps(items, res.data!.adjusted);
+      const current = res.data!.rejected.flatMap((r) =>
+        r.reason === "stale" && r.current && !(r.table === "settings" && r.id === E2E_CHECK_KEY) ? [r.current] : [],
+      );
+      if (current.length) await applyRemote(current, deletedAt, gen);
+      if (gen !== sessionGen) return "ok";
+      if (Array.isArray(res.data!.adjusted) && res.data!.adjusted.length) await adoptStamps(items, res.data!.adjusted, gen);
+      if (gen !== sessionGen) return "ok";
       await settle(
         items.map(({ entry }) => {
           const r = rejected.get(entry.key);
@@ -632,10 +700,11 @@ async function pushChunk(base: string, s: SyncState, f: ServerFeatures, items: O
           if (r && r.reason !== "stale") console.warn(`sync: server refused ${entry.key} (${r.reason})`);
           return { entry, action: "delete" as const };
         }),
+        gen,
       );
     } else {
       // A v0.4.0 server answers 200 even when it ignored a row as older than its copy.
-      await settle(items.map(({ entry, change }) => ({ entry, action: "sent" as const, updatedAt: change.updatedAt })));
+      await settle(items.map(({ entry, change }) => ({ entry, action: "sent" as const, updatedAt: change.updatedAt })), gen);
     }
     return "ok";
   }
@@ -644,25 +713,29 @@ async function pushChunk(base: string, s: SyncState, f: ServerFeatures, items: O
   if (res.status === 413 || res.status === 400 || res.status === 500) {
     if (items.length > 1) {
       const mid = Math.ceil(items.length / 2);
-      const a = await pushChunk(base, s, f, items.slice(0, mid));
-      return a === "ok" ? pushChunk(base, s, f, items.slice(mid)) : a;
+      const a = await pushChunk(base, s, f, items.slice(0, mid), gen, deletedAt);
+      if (gen !== sessionGen) return "ok";
+      return a === "ok" ? pushChunk(base, s, f, items.slice(mid), gen, deletedAt) : a;
     }
     // One row failed. Is the server up at all? An empty push must succeed.
     const probe = await api(base, "/push", { changes: [] }, s.token);
+    if (gen !== sessionGen) return "ok";
     if (!probe.ok) return probe.status === 401 ? "auth" : "offline";
     console.warn(`sync: server refused ${items[0].entry.key} (HTTP ${res.status})`);
-    await settle([{ entry: items[0].entry, action: "fail" }]);
+    await settle([{ entry: items[0].entry, action: "fail" }], gen);
     return "ok";
   }
   return "offline"; // unreachable, 429, 502–504: try again next round
 }
 
 export async function pushChanges(): Promise<Outcome> {
+  const gen = sessionGen;
   const s = await getState();
   const base = resolveUrl(s);
-  if (!base || !s.token) return "ok";
+  if (!base || !s.token || gen !== sessionGen) return "ok";
   const f = await serverFeatures(base);
-  return push(base, s, f);
+  if (gen !== sessionGen) return "ok";
+  return (await pushInternal(base, s, f, gen, new Map())).outcome;
 }
 
 /**
@@ -671,14 +744,17 @@ export async function pushChanges(): Promise<Outcome> {
  * "stuck" and worry the user. The rows stay here, and the first push to a server that has
  * the feature queues the whole table.
  */
-async function gateTables(s: SyncState, f: ServerFeatures): Promise<SyncState> {
+async function gateTables(s: SyncState, f: ServerFeatures, gen: number): Promise<SyncState> {
+  if (!f.reachable || gen !== sessionGen) return s;
   const account = accountKey(s.mode, s.url, s.email ?? "");
   const sent = { ...(s.gatedSent ?? {}) };
   let changed = false;
   for (const [table, feature] of Object.entries(TABLE_FEATURES) as [SyncedTable, string][]) {
+    if (gen !== sessionGen) return s;
     if (f.features.has(feature)) {
       if (sent[table] === account) continue;
       await enqueueAll([table]);
+      if (gen !== sessionGen) return s;
       sent[table] = account;
       changed = true;
     } else {
@@ -689,20 +765,34 @@ async function gateTables(s: SyncState, f: ServerFeatures): Promise<SyncState> {
       }
     }
   }
-  return changed ? setState({ gatedSent: sent }) : s;
+  if (!changed || gen !== sessionGen) return s;
+  return setState({ gatedSent: sent });
 }
 
-async function push(base: string, s: SyncState, f: ServerFeatures): Promise<Outcome> {
-  s = await gateTables(s, f);
+async function pushInternal(
+  base: string,
+  s: SyncState,
+  f: ServerFeatures,
+  gen: number,
+  deletedAt: Map<string, number>,
+): Promise<{ outcome: Outcome; pushed: number }> {
+  if (!f.reachable) return { outcome: "offline", pushed: 0 };
+  if (gen !== sessionGen) return { outcome: "ok", pushed: 0 };
+  s = await gateTables(s, f, gen);
+  if (gen !== sessionGen) return { outcome: "ok", pushed: 0 };
   const entries = await db.outbox.toArray();
-  if (!entries.length) return "ok";
+  if (!entries.length || gen !== sessionGen) return { outcome: "ok", pushed: 0 };
   const { out, drop } = await buildOutgoing(entries, s.keyMismatch);
-  await settle(drop.map((entry) => ({ entry, action: "delete" as const })));
+  if (gen !== sessionGen) return { outcome: "ok", pushed: 0 };
+  await settle(drop.map((entry) => ({ entry, action: "delete" as const })), gen);
+  let pushed = 0;
   for (const items of chunk(out)) {
-    const r = await pushChunk(base, s, f, items);
-    if (r !== "ok") return r;
+    if (gen !== sessionGen) return { outcome: "ok", pushed };
+    const r = await pushChunk(base, s, f, items, gen, deletedAt);
+    if (r !== "ok") return { outcome: r, pushed };
+    pushed += items.length;
   }
-  return "ok";
+  return { outcome: "ok", pushed };
 }
 
 /* ------------------------------------ pull ------------------------------------ */
@@ -731,15 +821,21 @@ const emitStatus = () => listeners.status.forEach((cb) => cb());
  * later; plaintext for an encrypted table is refused once the account encrypts (a
  * server must not be able to plant readable — or scripted — journal entries).
  */
-export async function applyRemote(changes: RemoteChange[]): Promise<void> {
+export async function applyRemote(
+  changes: RemoteChange[],
+  deletedAt: Map<string, number> = new Map(),
+  gen?: number,
+): Promise<void> {
   // Resolve (decrypt) E2E payloads BEFORE opening the Dexie transaction — awaiting a
   // non-Dexie promise (crypto.subtle) inside a transaction breaks Dexie's zone and can
   // commit it early.
+  if (gen !== undefined && gen !== sessionGen) return;
   const key = loadDataKey();
   const encrypted = await accountEncrypted(key);
   const resolved: Resolved[] = [];
   let mismatch: boolean | null = null;
   for (const c of changes) {
+    if (gen !== undefined && gen !== sessionGen) return;
     if (!c || typeof c.table !== "string" || typeof c.id !== "string" || !syncsRow(c.table, c.id)) continue;
     const table = c.table as SyncedTable;
     const updatedAt = Number(c.updatedAt) || 0;
@@ -788,6 +884,7 @@ export async function applyRemote(changes: RemoteChange[]): Promise<void> {
     }
     resolved.push({ table, id, key: k, updatedAt, kind: "put", rec: { ...rec, [KEY_PATH[table]]: id } });
   }
+  if (gen !== undefined && gen !== sessionGen) return;
   if (!resolved.length) {
     if (mismatch !== null) await setMismatch(mismatch);
     return;
@@ -795,6 +892,7 @@ export async function applyRemote(changes: RemoteChange[]): Promise<void> {
 
   const tableNames = [...new Set(resolved.map((r) => r.table))];
   await db.transaction("rw", [...tableNames.map((t) => db.table(t)), db.outbox, db.syncHeld], async (tx) => {
+    if (gen !== undefined && gen !== sessionGen) return;
     untracked(tx);
     // Read everything this batch touches up front (a pull page is up to 5000 rows).
     const keys = resolved.map((r) => r.key);
@@ -807,47 +905,76 @@ export async function applyRemote(changes: RemoteChange[]): Promise<void> {
       ids.forEach((id, i) => locals.set(`${t}:${id}`, rows[i]));
     }
 
-    const puts = new Map<string, Record<string, unknown>[]>();
-    const deletes = new Map<string, string[]>();
+    type WriteOp = { kind: "put"; row: Record<string, unknown> } | { kind: "delete" };
+    const writes = new Map<string, Map<string, WriteOp>>();
     const outboxDeletes: string[] = [];
     const outboxPuts: OutboxEntry[] = [];
-    const heldPuts: HeldChange[] = [];
-    const heldDeletes: string[] = [];
-    const put = (t: string, row: Record<string, unknown>) => puts.set(t, [...(puts.get(t) ?? []), row]);
+    const heldMap = new Map<string, HeldChange | undefined>();
+    keys.forEach((k, i) => heldMap.set(k, heldRows[i]));
+    const heldWrites = new Map<string, { kind: "put"; row: HeldChange } | { kind: "delete" }>();
+    const recordWrite = (t: string, id: string, op: WriteOp) => {
+      let m = writes.get(t);
+      if (!m) {
+        m = new Map();
+        writes.set(t, m);
+      }
+      m.set(id, op);
+    };
 
     for (const r of resolved) {
       // v0.4.0 server: settle an entry the server now provably holds (see confirmsSent).
       const entry = entries[at.get(r.key)!];
       if (entry && confirmsSent(entry, r.updatedAt)) outboxDeletes.push(r.key);
-      const held = heldRows[at.get(r.key)!];
+      // A local delete tombstone still waiting to push beats an older pulled row so
+      // pull-before-push (or a re-sign-in after offline delete) never resurrects it.
+      const pendingDeleteAt = entry?.op === "delete" ? (entry.stamp ?? entry.at) : 0;
+      if (entry?.op === "delete" && !entry.sent && r.updatedAt >= pendingDeleteAt) {
+        outboxDeletes.push(r.key);
+      }
+      const held = heldMap.get(r.key);
       if (r.kind === "hold") {
-        if (!held || r.updatedAt >= held.updatedAt) heldPuts.push({ key: r.key, table: r.table, id: r.id, updatedAt: r.updatedAt, data: r.data });
+        if (r.updatedAt < Math.max(deletedAt.get(r.key) ?? 0, pendingDeleteAt)) continue;
+        if (!held || r.updatedAt >= held.updatedAt) {
+          const row: HeldChange = { key: r.key, table: r.table, id: r.id, updatedAt: r.updatedAt, data: r.data };
+          heldWrites.set(r.key, { kind: "put", row });
+          heldMap.set(r.key, row);
+        }
         continue;
       }
-      if (held && r.updatedAt >= held.updatedAt) heldDeletes.push(r.key);
+      if (held && r.updatedAt >= held.updatedAt) {
+        heldWrites.set(r.key, { kind: "delete" });
+        heldMap.set(r.key, undefined);
+      }
 
       const local = locals.get(r.key);
       const localUpdated = Number(local?.updatedAt ?? 0);
       if (r.kind === "delete") {
         // Last write wins for deletes too: a newer local edit survives an older delete.
-        if (local && r.updatedAt >= localUpdated) {
-          deletes.set(r.table, [...(deletes.get(r.table) ?? []), r.id]);
-          locals.set(r.key, undefined);
+        const floor = Math.max(localUpdated, deletedAt.get(r.key) ?? 0);
+        if (r.updatedAt >= floor) {
+          deletedAt.set(r.key, r.updatedAt);
+          if (local || writes.get(r.table)?.has(r.id)) {
+            recordWrite(r.table, r.id, { kind: "delete" });
+            locals.set(r.key, undefined);
+          }
         }
         continue;
       }
+      if (r.updatedAt < Math.max(deletedAt.get(r.key) ?? 0, pendingDeleteAt)) continue;
       if (r.table === "plans" && local) {
         const merged = mergePlans(local as unknown as PlanProgress, r.rec as unknown as PlanProgress);
         if (samePlanProgress(merged, r.rec as unknown as PlanProgress)) {
           if (r.updatedAt >= localUpdated) {
-            put(r.table, { ...r.rec, updatedAt: r.updatedAt });
-            locals.set(r.key, { ...r.rec, updatedAt: r.updatedAt });
+            const row = { ...r.rec, updatedAt: r.updatedAt };
+            recordWrite(r.table, r.id, { kind: "put", row });
+            locals.set(r.key, row);
           }
         } else {
           // The merge holds something the server's copy lacks: keep it and send it back.
           const updatedAt = Math.max(nextStamp(localUpdated), r.updatedAt + 1);
-          put(r.table, { ...merged, updatedAt });
-          locals.set(r.key, { ...merged, updatedAt });
+          const row = { ...merged, updatedAt };
+          recordWrite(r.table, r.id, { kind: "put", row });
+          locals.set(r.key, row);
           outboxPuts.push({ key: r.key, table: r.table, id: r.id, op: "upsert", at: nextOutboxAt() });
           mergeQueued = true;
         }
@@ -855,18 +982,33 @@ export async function applyRemote(changes: RemoteChange[]): Promise<void> {
       }
       if (!local || r.updatedAt >= localUpdated) {
         const row = { ...r.rec, updatedAt: r.updatedAt };
-        put(r.table, row);
+        recordWrite(r.table, r.id, { kind: "put", row });
         locals.set(r.key, row);
       }
     }
 
-    for (const [t, ids] of deletes) await db.table(t).bulkDelete(ids);
-    for (const [t, rows] of puts) await db.table(t).bulkPut(rows);
+    for (const [t, ops] of writes) {
+      const delIds: string[] = [];
+      const putRows: Record<string, unknown>[] = [];
+      for (const [id, op] of ops) {
+        if (op.kind === "delete") delIds.push(id);
+        else putRows.push(op.row);
+      }
+      if (delIds.length) await db.table(t).bulkDelete(delIds);
+      if (putRows.length) await db.table(t).bulkPut(putRows);
+    }
     if (outboxDeletes.length) await db.outbox.bulkDelete(outboxDeletes);
     if (outboxPuts.length) await db.outbox.bulkPut(outboxPuts);
+    const heldDeletes: string[] = [];
+    const heldPuts: HeldChange[] = [];
+    for (const [k, op] of heldWrites) {
+      if (op.kind === "delete") heldDeletes.push(k);
+      else heldPuts.push(op.row);
+    }
     if (heldDeletes.length) await db.syncHeld.bulkDelete(heldDeletes);
     if (heldPuts.length) await db.syncHeld.bulkPut(heldPuts);
   });
+  if (gen !== undefined && gen !== sessionGen) return;
   if (mismatch !== null) await setMismatch(mismatch);
   if (resolved.some((r) => r.kind === "hold")) emitStatus();
 }
@@ -888,15 +1030,24 @@ interface PullResponse {
 /** The v0.4.0 server's page size: a full page means there may be more. */
 const LEGACY_PAGE = 5000;
 
-async function pullAll(base: string, s: SyncState, f: ServerFeatures): Promise<Outcome> {
+async function pullAll(
+  base: string,
+  s: SyncState,
+  f: ServerFeatures,
+  gen: number,
+  deletedAt: Map<string, number>,
+): Promise<Outcome> {
   let cursor = s.cursor;
   const noEcho = f.features.has("no-echo") && f.features.has("rejected");
   for (let page = 0; page < 10_000; page++) {
+    if (gen !== sessionGen) return "ok";
     const res = await api<PullResponse>(base, "/pull", { since: cursor, ...(noEcho ? { deviceId: s.deviceId } : {}) }, s.token);
+    if (gen !== sessionGen) return "ok";
     if (res.status === 401) return "auth";
     if (!res.ok || !res.data) return "offline";
     const changes = Array.isArray(res.data.changes) ? res.data.changes : [];
-    if (changes.length) await applyRemote(changes);
+    if (changes.length) await applyRemote(changes, deletedAt, gen);
+    if (gen !== sessionGen) return "ok";
     if (typeof res.data.cursor === "number" && res.data.cursor !== cursor) {
       cursor = res.data.cursor;
       await setState({ cursor });
@@ -908,10 +1059,13 @@ async function pullAll(base: string, s: SyncState, f: ServerFeatures): Promise<O
 }
 
 export async function pullChanges(): Promise<Outcome> {
+  const gen = sessionGen;
   const s = await getState();
   const base = resolveUrl(s);
-  if (!base || !s.token) return "ok";
-  return pullAll(base, s, await serverFeatures(base));
+  if (!base || !s.token || gen !== sessionGen) return "ok";
+  const f = await serverFeatures(base);
+  if (gen !== sessionGen) return "ok";
+  return pullAll(base, s, f, gen, new Map());
 }
 
 /**
@@ -921,18 +1075,27 @@ export async function pullChanges(): Promise<Outcome> {
  * doesn't settle it, re-stamp and resend; after MAX_TRIES the entry is parked as stuck
  * rather than dropped, so the change is never silently lost.
  */
-async function checkUnconfirmed(base: string, f: ServerFeatures): Promise<Outcome> {
+async function checkUnconfirmed(
+  base: string,
+  f: ServerFeatures,
+  gen: number,
+  deletedAt: Map<string, number>,
+): Promise<Outcome> {
+  if (gen !== sessionGen) return "ok";
   const unconfirmed = (await db.outbox.toArray()).filter((e) => e.sent && e.sent.at === e.at && !e.stuck);
-  if (!unconfirmed.length) return "ok";
+  if (!unconfirmed.length || gen !== sessionGen) return "ok";
   if (unconfirmed.some((e) => !e.tries)) {
-    await settle(unconfirmed.map((entry) => ({ entry, action: "fail" as const })));
+    await settle(unconfirmed.map((entry) => ({ entry, action: "fail" as const })), gen);
+    if (gen !== sessionGen) return "ok";
     const s = await setState({ cursor: 0 });
-    const r = await pullAll(base, s, f);
-    if (r !== "ok") return r;
+    const r = await pullAll(base, s, f, gen, deletedAt);
+    if (r !== "ok" || gen !== sessionGen) return r;
   }
   const still = (await db.outbox.toArray()).filter((e) => e.sent && e.sent.at === e.at && !e.stuck && (e.tries ?? 0) >= 1);
   for (const e of still) {
+    if (gen !== sessionGen) return "ok";
     await db.transaction("rw", [db.table(e.table), db.outbox], async (tx) => {
+      if (gen !== sessionGen) return;
       untracked(tx);
       const cur = await db.outbox.get(e.key);
       if (!cur || cur.at !== e.at) return;
@@ -956,6 +1119,27 @@ export interface SyncRound {
   caughtUp: boolean;
 }
 const roundListeners = new Set<(r: SyncRound) => void>();
+const accountListeners = new Set<() => void>();
+
+/**
+ * Observe sign-out and switching to a different account (including account deletion).
+ * Lets per-account mirrors (`keySync`, `syncedPrefs`) reset session state cleanly.
+ */
+export function onAccountChange(cb: () => void): () => void {
+  accountListeners.add(cb);
+  return () => {
+    accountListeners.delete(cb);
+  };
+}
+function emitAccountChange(): void {
+  for (const cb of accountListeners) {
+    try {
+      cb();
+    } catch (e) {
+      console.error("sync account listener failed", e);
+    }
+  }
+}
 
 /**
  * Observe completed sync rounds. Fires only after a round whose pull caught up with the
@@ -971,33 +1155,79 @@ export function onSyncRound(cb: (r: SyncRound) => void): () => void {
   };
 }
 
-async function runRound(): Promise<void> {
+async function runRound(): Promise<Outcome> {
+  const gen = sessionGen;
   let s = await getState();
-  if (s.mode === "off" || !s.token || s.authError || s.pendingAccountChoice) return;
+  if (gen !== sessionGen || s.mode === "off" || !s.token || s.pendingAccountChoice) return "ok";
+  if (s.authError) return "auth";
   const base = resolveUrl(s);
-  if (!base) return;
+  if (!base) return "ok";
   const f = await serverFeatures(base);
-  s = await refreshTokenIfDue(base, s, f);
+  if (gen !== sessionGen) return "ok";
+  if (!f.reachable) return "offline";
+  s = await refreshTokenIfDue(base, s, f, gen);
+  if (gen !== sessionGen) return "ok";
 
-  let outcome = await push(base, s, f);
-  if (outcome !== "auth") {
-    let pulled = await pullAll(base, s, f);
-    // Merging plan progress can queue our merged copy for upload; send it now, and pull
-    // again so a v0.4.0 server's echo settles it before the unconfirmed check.
-    for (let i = 0; i < 3 && pulled === "ok" && mergeQueued; i++) {
+  // Round-wide delete map across all pull pages so a legacy devotion put on page 2
+  // cannot resurrect a canonical devotion deleted on page 1.
+  const deletedAt = new Map<string, number>();
+
+  // Pull BEFORE push so `e2e.check` and any held encrypted rows arrive before local
+  // notes/journal/prayers are ever uploaded on a new device.
+  let outcome = await pullAll(base, s, f, gen, deletedAt);
+  if (gen !== sessionGen) return "ok";
+  if (outcome === "ok") {
+    s = await getState();
+    if (gen !== sessionGen || s.mode === "off" || !s.token || s.pendingAccountChoice) return "ok";
+    mergeQueued = false;
+    const pushed = await pushInternal(base, s, f, gen, deletedAt);
+    if (gen !== sessionGen) return "ok";
+    outcome = pushed.outcome;
+    let totalPushed = pushed.pushed;
+
+    // A stale plan rejection (current server) can queue a merged plan copy; upload it.
+    for (let i = 0; i < 3 && outcome === "ok" && mergeQueued; i++) {
       mergeQueued = false;
-      const r = await push(base, s, f);
-      if (r !== "ok") {
-        outcome = r;
-        break;
-      }
-      pulled = await pullAll(base, await getState(), f);
+      const cur = await getState();
+      if (gen !== sessionGen) return "ok";
+      const r = await pushInternal(base, cur, f, gen, deletedAt);
+      if (gen !== sessionGen) return "ok";
+      outcome = r.outcome;
+      totalPushed += r.pushed;
     }
-    if (pulled !== "ok") outcome = pulled;
-    else if (!f.features.has("rejected")) outcome = (await checkUnconfirmed(base, f)) === "auth" ? "auth" : outcome;
-    if (pulled === "ok") {
+
+    // On a v0.4.0 server (no `rejected` feature), pull echoes after pushing so `confirmsSent`
+    // settles the outbox entries before running `checkUnconfirmed`.
+    if (outcome === "ok" && !f.features.has("rejected")) {
+      let pulled: Outcome = "ok";
+      if (totalPushed > 0) {
+        pulled = await pullAll(base, await getState(), f, gen, deletedAt);
+        if (gen !== sessionGen) return "ok";
+        for (let i = 0; i < 3 && pulled === "ok" && mergeQueued; i++) {
+          mergeQueued = false;
+          const r = await pushInternal(base, await getState(), f, gen, deletedAt);
+          if (gen !== sessionGen) return "ok";
+          if (r.outcome !== "ok") {
+            outcome = r.outcome;
+            break;
+          }
+          pulled = await pullAll(base, await getState(), f, gen, deletedAt);
+          if (gen !== sessionGen) return "ok";
+        }
+      }
+      if (pulled !== "ok") outcome = pulled;
+      else if (outcome === "ok") {
+        const u = await checkUnconfirmed(base, f, gen, deletedAt);
+        if (gen !== sessionGen) return "ok";
+        if (u !== "ok") outcome = u;
+      }
+    }
+
+    if (outcome === "ok" && gen === sessionGen) {
       await setState({ lastSyncAt: Date.now() });
-      await ensureCheckRow();
+      if (gen !== sessionGen) return "ok";
+      await ensureCheckRow(gen);
+      if (gen !== sessionGen) return "ok";
       for (const cb of roundListeners) {
         try {
           cb({ caughtUp: true });
@@ -1007,16 +1237,20 @@ async function runRound(): Promise<void> {
       }
     }
   }
-  if (outcome === "auth") await setState({ authError: true });
+  if (outcome === "auth" && gen === sessionGen) await setState({ authError: true });
+  return outcome;
 }
 
-let running: Promise<void> | null = null;
-let queued: Promise<void> | null = null;
+let running: Promise<Outcome> | null = null;
+let queued: Promise<Outcome> | null = null;
 /** Run a sync round now. A call during a round runs one more round after it; both callers wait for it. */
-export function syncNow(): Promise<void> {
+export function syncNow(): Promise<Outcome> {
   if (!running) {
     running = runRound()
-      .catch((e) => console.error("sync round failed", e))
+      .catch((e) => {
+        console.error("sync round failed", e);
+        return "offline" as const;
+      })
       .finally(() => {
         running = null;
       });
@@ -1076,7 +1310,11 @@ export async function getSyncStatus(): Promise<SyncStatus> {
   const key = loadDataKey();
   const encrypted = await accountEncrypted(key);
   const waitingForKey = entries.filter(
-    (e) => !e.stuck && ((!key && encrypted && ENCRYPTED_TABLES.has(e.table)) || (!key && ALWAYS_ENCRYPTED_TABLES.has(e.table) && e.op !== "delete")),
+    (e) =>
+      !e.stuck &&
+      e.op !== "delete" &&
+      ((ENCRYPTED_TABLES.has(e.table) && ((!key && encrypted) || s.keyMismatch)) ||
+        (ALWAYS_ENCRYPTED_TABLES.has(e.table) && (!key || s.keyMismatch))),
   ).length;
   const stuck = entries.filter((e) => e.stuck).length;
   return {
@@ -1142,10 +1380,11 @@ async function setMismatch(mismatch: boolean): Promise<void> {
  * Accounts that turned encryption on before v0.5 have no check row. Once this device
  * has the key and has caught up (so it isn't about to overwrite another device's), add one.
  */
-async function ensureCheckRow(): Promise<void> {
+async function ensureCheckRow(gen?: number): Promise<void> {
+  if (gen !== undefined && gen !== sessionGen) return;
   const key = loadDataKey();
   if (!key || (await db.settings.get(E2E_CHECK_KEY))) return;
-  if ((await getState()).keyMismatch) return;
+  if ((await getState()).keyMismatch || (gen !== undefined && gen !== sessionGen)) return;
   await db.settings.put({ key: E2E_CHECK_KEY, value: await encryptJSON(key, CHECK_PLAINTEXT) });
 }
 
@@ -1167,26 +1406,70 @@ export async function getE2EStatus(): Promise<E2EStatus> {
   return { enabled: !!key, needsKey: held > 0 || (!key && encrypted), keyMismatch: s.keyMismatch, accountEncrypted: encrypted };
 }
 
+export type EnableE2EResult =
+  | { ok: true; phrase: string }
+  | { ok: false; reason: "account-has-key" | "offline" | "auth" };
+
 /**
  * Turn on E2E for this account: generate a data key, keep it device-local, and re-push
  * all existing personal content encrypted. Returns the 24-word recovery phrase to show
  * ONCE (the only way to restore on another device) — or `account-has-key` when the
  * account already encrypts, in which case the user must enter that phrase instead
- * (a second key would leave each device unable to read the other's entries).
+ * (a second key would leave each device unable to read the other's entries). When
+ * signed in, refuses to mint a key if the server can't be reached (`offline` / `auth`).
  */
-export async function enableE2E(): Promise<{ ok: true; phrase: string } | { ok: false; reason: "account-has-key" }> {
+export async function enableE2E(): Promise<EnableE2EResult> {
+  const gen = sessionGen;
   const s = await getState();
-  if (s.mode !== "off" && s.token) await syncNow(); // see what the account already has
+  const signedIn = s.mode !== "off" && !!s.token;
+  if (signedIn) {
+    if (s.pendingAccountChoice) return { ok: false, reason: "offline" };
+    const outcome = await syncNow(); // see what the account already has
+    if (gen !== sessionGen) return { ok: false, reason: "auth" };
+    if (outcome !== "ok") return { ok: false, reason: outcome };
+  }
   if ((await db.settings.get(E2E_CHECK_KEY)) || (await db.syncHeld.count()) > 0) return { ok: false, reason: "account-has-key" };
   const key = generateDataKey();
+  const checkVal = await encryptJSON(key, CHECK_PLAINTEXT);
+  if (gen !== sessionGen) return { ok: false, reason: "auth" };
+
+  if (signedIn) {
+    // Claim `settings:e2e.check` on the server BEFORE saving the key locally or enqueueing
+    // personal tables: while `loadDataKey()` is still null and `e2e.check` exists locally,
+    // no personal table upserts can go out, and if another device won the race the server
+    // rejects our `e2e.check` and hands back the winning one.
+    await db.settings.put({ key: E2E_CHECK_KEY, value: checkVal });
+    const claimOutcome = await syncNow();
+    if (gen !== sessionGen) return { ok: false, reason: "auth" };
+    if (claimOutcome !== "ok") {
+      await db.transaction("rw", [db.settings, db.outbox], async (tx) => {
+        untracked(tx);
+        const cur = await db.settings.get(E2E_CHECK_KEY);
+        if (cur?.value === checkVal) {
+          await db.settings.delete(E2E_CHECK_KEY);
+          await db.outbox.delete(`settings:${E2E_CHECK_KEY}`);
+        }
+      });
+      return { ok: false, reason: claimOutcome };
+    }
+    const stored = await db.settings.get(E2E_CHECK_KEY);
+    const after = await getState();
+    if (!stored || stored.value !== checkVal || after.keyMismatch || (await db.syncHeld.count()) > 0) {
+      clearDataKey();
+      emitStatus();
+      return { ok: false, reason: "account-has-key" };
+    }
+  } else {
+    await db.settings.put({ key: E2E_CHECK_KEY, value: checkVal });
+  }
+
   saveDataKey(key);
   await setMismatch(false);
-  await db.settings.put({ key: E2E_CHECK_KEY, value: await encryptJSON(key, CHECK_PLAINTEXT) });
   await enqueueAll(
     SYNCED_TABLES.filter((t) => ENCRYPTED_TABLES.has(t)),
     { bump: true },
   );
-  void syncNow();
+  if (signedIn) void syncNow();
   return { ok: true, phrase: await keyToPhrase(key) };
 }
 
