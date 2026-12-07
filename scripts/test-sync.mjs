@@ -724,7 +724,243 @@ for (const flavor of ["v0.4.0", "current"]) {
       assert.ok(!file.includes("nlt-secret-999"), "not in the backup");
     });
 
+    test("First sign-in to an encrypted account pulls e2e.check before pushing local personal content", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "first-e2e@x.org");
+      await A.db.journal.put(journal("j-a", "alice secret"));
+      const on = await A.sync.enableE2E();
+      assert.ok(on.ok);
+      await A.sync.syncNow();
+
+      // Brand-new device B creates local journal, prayer, and note BEFORE signing in.
+      const B = await device("B");
+      await B.db.journal.put(journal("j-b", "local-secret-journal"));
+      await B.db.notes.put(note("John.3.16", "local-secret-note"));
+      await B.db.prayers.put({ id: "p-b", title: "local-secret-prayer", body: "", category: "personal", status: "active", prayedCount: 0, lastPrayedAt: null, createdAt: 1, answeredAt: null, answerNote: null, linkedOsis: [] });
+
+      net.log.length = 0;
+      assert.ok((await B.sync.login("selfhost", srv.url, "first-e2e@x.org", "password123")).ok);
+      assert.equal(await B.sync.syncNow(), "ok");
+
+      const wire = JSON.stringify(net.log.map((l) => l.req ?? ""));
+      assert.ok(!wire.includes("local-secret-journal"), "journal never crossed wire in plaintext");
+      assert.ok(!wire.includes("local-secret-note"), "note never crossed wire in plaintext");
+      assert.ok(!wire.includes("local-secret-prayer"), "prayer never crossed wire in plaintext");
+      assert.equal(await rowOf(srv, "journal", "j-b"), undefined);
+      assert.equal(await rowOf(srv, "notes", "John.3.16"), undefined);
+      assert.equal(await rowOf(srv, "prayers", "p-b"), undefined);
+      assert.equal((await B.sync.getSyncStatus()).waitingForKey, 3);
+      assert.equal((await B.sync.getE2EStatus()).needsKey, true);
+
+      // Once B restores the recovery phrase, all three upload encrypted and reach A.
+      assert.equal(await B.sync.restoreE2E(on.phrase), "ok");
+      await B.sync.syncNow();
+      await A.sync.syncNow();
+      assert.equal(typeof (await rowOf(srv, "journal", "j-b")).data.__enc, "string");
+      assert.equal(typeof (await rowOf(srv, "notes", "John.3.16")).data.__enc, "string");
+      assert.equal(typeof (await rowOf(srv, "prayers", "p-b")).data.__enc, "string");
+      assert.equal((await A.db.journal.get("j-b"))?.body, "local-secret-journal");
+      assert.equal((await A.db.notes.get("John.3.16"))?.body, "local-secret-note");
+      assert.equal((await A.db.prayers.get("p-b"))?.title, "local-secret-prayer");
+    });
+
+    test("keyMismatch blocks upserts for ALL encrypted tables so a wrong-key device cannot overwrite server ciphertext", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "mismatch-gate@x.org");
+      await A.db.journal.put(journal("j1", "alice-j1"));
+      await A.db.notes.put(note("Rom.8.28", "alice-note"));
+      await A.db.prayers.put({ id: "p1", title: "alice-prayer", body: "", category: "personal", status: "active", prayedCount: 0, lastPrayedAt: null, createdAt: 1, answeredAt: null, answerNote: null, linkedOsis: [] });
+      const on = await A.sync.enableE2E();
+      assert.ok(on.ok);
+      await A.sync.syncNow();
+      const origJ = (await rowOf(srv, "journal", "j1")).data.__enc;
+      const origN = (await rowOf(srv, "notes", "Rom.8.28")).data.__enc;
+      const origP = (await rowOf(srv, "prayers", "p1")).data.__enc;
+
+      // B holds a DIFFERENT data key locally before signing in, triggering keyMismatch.
+      const B = await device("B");
+      B.crypto.saveDataKey(B.crypto.generateDataKey());
+      assert.ok((await B.sync.login("selfhost", srv.url, "mismatch-gate@x.org", "password123")).ok);
+      assert.equal(await B.sync.syncNow(), "ok");
+      assert.equal((await B.sync.getE2EStatus()).keyMismatch, true);
+
+      // B writes edits to journal, notes, prayers with the wrong key — none may upload.
+      await B.db.journal.put(journal("j1", "wrong-key-overwrite"));
+      await B.db.notes.put(note("Rom.8.28", "wrong-key-note"));
+      await B.db.prayers.put({ id: "p1", title: "wrong-key-prayer", body: "", category: "personal", status: "active", prayedCount: 0, lastPrayedAt: null, createdAt: 1, answeredAt: null, answerNote: null, linkedOsis: [] });
+      assert.equal(await B.sync.syncNow(), "ok");
+
+      assert.equal((await rowOf(srv, "journal", "j1")).data.__enc, origJ, "server journal ciphertext untouched");
+      assert.equal((await rowOf(srv, "notes", "Rom.8.28")).data.__enc, origN, "server note ciphertext untouched");
+      assert.equal((await rowOf(srv, "prayers", "p1")).data.__enc, origP, "server prayer ciphertext untouched");
+      assert.equal((await B.sync.getSyncStatus()).waitingForKey, 3);
+    });
+
+    test("In-flight sync round aborted on signOut/account switch never writes into next account's session", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const AliceOther = await signedIn(srv, "gen-alice@x.org");
+      await AliceOther.db.notes.put(note("Ps.1.1", "alice-only-note"));
+      await AliceOther.sync.syncNow();
+
+      const A = await signedIn(srv, "gen-alice@x.org");
+      // Make sure A's next pull will fetch Alice's note, then sign out + switch to Bob mid-pull!
+      await A.db.transaction("rw", [A.db.notes, A.db.syncState], async (tx) => {
+        A.tracking.untracked(tx);
+        await A.db.notes.delete("Ps.1.1");
+        const st = await A.sync.getState();
+        await A.db.syncState.put({ key: "main", value: { ...st, cursor: 0 } });
+      });
+
+      let switched;
+      net.after = async (url) => {
+        if (!url.endsWith("/pull")) return;
+        net.after = null;
+        switched = (async () => {
+          await A.sync.signOut();
+          const r = await A.sync.signup("selfhost", srv.url, "gen-bob@x.org", "password123");
+          assert.ok(r.ok);
+        })();
+        await switched;
+      };
+      await A.sync.syncNow();
+      await switched;
+      assert.equal(await A.db.notes.get("Ps.1.1"), undefined, "Alice's in-flight pull row was not written into Bob's Dexie");
+      assert.equal((await A.sync.getState()).email, "gen-bob@x.org");
+      assert.equal((await A.sync.getState()).cursor, 0, "Alice's cursor was not written into Bob's syncState");
+    });
+
+    test("Devotion delete on pull page 1 is not resurrected by a legacy devotion put on pull page 2", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "page-del@x.org");
+      const t1 = new Date(2026, 8, 25, 7).getTime();
+      const t2 = t1 + 60_000;
+      let page = 0;
+      net.before = async (url) => {
+        if (!url.endsWith("/pull")) return undefined;
+        page++;
+        if (page === 1) {
+          return new Response(JSON.stringify({
+            cursor: 1,
+            more: true,
+            changes: [{ table: "devotions", id: "spurgeon-morning-evening:2026-09-25:0", updatedAt: t2, deleted: true, data: null }],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (page === 2) {
+          return new Response(JSON.stringify({
+            cursor: 2,
+            more: false,
+            changes: [{ table: "devotions", id: "spurgeon-morning-evening:09-25:0", updatedAt: t1, deleted: false, data: { id: "spurgeon-morning-evening:09-25:0", completedAt: t1 } }],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return undefined;
+      };
+      assert.equal(await A.sync.syncNow(), "ok");
+      net.before = null;
+      assert.equal(page, 2);
+      assert.equal(await A.db.devotions.get("spurgeon-morning-evening:2026-09-25:0"), undefined, "cross-page legacy devotion put did not resurrect page 1 delete");
+    });
+
+    test("Offline delete tombstones survive same-account signOut and propagate on re-login, but clear on account switch", async () => {
+      resetNet();
+      const srv = await server(flavor);
+      const A = await signedIn(srv, "del-signout@x.org");
+      await A.db.journal.put(journal("j-del", "to be deleted"));
+      await A.sync.syncNow();
+      assert.equal((await rowOf(srv, "journal", "j-del")).deleted, 0);
+
+      // Delete locally, then sign out BEFORE syncing.
+      await A.db.journal.delete("j-del");
+      await A.sync.signOut();
+      assert.equal((await A.db.outbox.get("journal:j-del"))?.op, "delete", "delete tombstone preserved across same-account sign-out");
+
+      // Sign back into the SAME account: delete tombstone wins over server copy and deletes on server.
+      assert.ok((await A.sync.login("selfhost", srv.url, "del-signout@x.org", "password123")).ok);
+      assert.equal(await A.sync.syncNow(), "ok");
+      assert.equal(await A.db.journal.get("j-del"), undefined, "deleted entry did not resurrect locally");
+      assert.equal((await rowOf(srv, "journal", "j-del")).deleted, 1, "delete tombstone reached server");
+
+      // Now delete another entry, sign out, and switch to a DIFFERENT account -> outbox cleared.
+      await A.db.journal.put(journal("j-other", "alice other"));
+      await A.sync.syncNow();
+      await A.db.journal.delete("j-other");
+      await A.sync.signOut();
+      assert.equal((await A.db.outbox.get("journal:j-other"))?.op, "delete");
+      const sw = await A.sync.signup("selfhost", srv.url, "del-signout-bob@x.org", "password123");
+      assert.ok(sw.ok);
+      assert.equal(await A.db.outbox.get("journal:j-other"), undefined, "previous account delete tombstone cleared on account switch");
+    });
+
     if (flavor === "current") {
+      test("Concurrent enableE2E race: only one device wins; the loser clears its key and adopts the winner's e2e.check", async () => {
+        resetNet();
+        const srv = await server(flavor);
+        const A = await signedIn(srv, "race-e2e@x.org");
+        const B = await signedIn(srv, "race-e2e@x.org");
+        await A.db.journal.put(journal("j1", "shared entry"));
+        await syncAll(A, B);
+
+        // Let B run its initial pre-check syncNow (sees no e2e.check), then right before B
+        // pushes its candidate e2e.check, let A complete enableE2E() first.
+        let raced = false;
+        let aResult = null;
+        net.before = async (url, init) => {
+          if (!raced && url.endsWith("/push") && String(init?.body ?? "").includes("e2e.check")) {
+            raced = true;
+            const prevHook = net.before;
+            net.before = null;
+            aResult = await A.sync.enableE2E();
+            await A.sync.syncNow();
+            net.before = prevHook;
+          }
+          return undefined;
+        };
+
+        const bResult = await B.sync.enableE2E();
+        net.before = null;
+        assert.ok(aResult?.ok, "Device A won the race");
+        assert.deepEqual(bResult, { ok: false, reason: "account-has-key" }, "Device B saw the race loss");
+        assert.equal((await B.sync.getE2EStatus()).enabled, false, "Device B cleared its losing key");
+        assert.equal((await B.sync.getE2EStatus()).accountEncrypted, true, "Device B adopted A's winning e2e.check");
+        // Device B can immediately unlock using Device A's phrase and read A's ciphertext.
+        assert.equal(await B.sync.restoreE2E(aResult.phrase), "ok");
+        assert.equal((await B.db.journal.get("j1"))?.body, "shared entry");
+      });
+
+      test("Adopted (from: 'other') Bible keys are cleared on sign-out / account switch while locally-entered keys stay", async () => {
+        resetNet();
+        const srv = await server(flavor);
+        const A = await withKeys(await signedIn(srv, "key-leak-alice@x.org"));
+        const on = await A.sync.enableE2E();
+        assert.ok(on.ok);
+        await A.sync.syncNow();
+        await A.keys.setKeySyncEnabled(true);
+        A.ui.getState().setBibleKey("esv", ESV_KEY);
+        await A.keys.keySyncIdle();
+        await A.sync.syncNow();
+
+        // Device B adopts Alice's ESV key (from: "other") and also enters its own local NLT key (from: "here").
+        const B = await withKeys(await signedIn(srv, "key-leak-alice@x.org"));
+        assert.equal(await B.sync.restoreE2E(on.phrase), "ok");
+        await B.keys.setKeySyncEnabled(true);
+        await B.keys.reconcileKeys();
+        assert.equal(B.ui.getState().bibleKeys.esv, ESV_KEY);
+        assert.equal(B.ui.getState().keySyncAgreed.esv?.from, "other");
+        B.ui.getState().setBibleKey("nlt", "local-nlt-key-12345");
+        await B.keys.keySyncIdle();
+        assert.equal(B.ui.getState().keySyncAgreed.nlt?.from, "here");
+
+        // Sign out and switch to Bob: Alice's adopted ESV key MUST be cleared; B's local NLT key stays.
+        await B.sync.signOut();
+        assert.equal(B.ui.getState().bibleKeys.esv, "", "remotely adopted key cleared on sign-out");
+        assert.equal(B.ui.getState().bibleKeys.nlt, "local-nlt-key-12345", "locally entered key preserved");
+        assert.deepEqual(B.ui.getState().keySyncAgreed, {});
+        assert.equal(B.ui.getState().keySync, false);
+      });
+
       test("B18: this device's own writes are not sent back to it", async () => {
         resetNet();
         const srv = await server(flavor);

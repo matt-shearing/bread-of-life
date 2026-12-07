@@ -17,6 +17,7 @@
  * restoring the same file twice changes nothing the second time.
  */
 import { db, type PlanProgress } from "@/db";
+import { BUILTIN_PRAYER_CATEGORIES } from "@/db/repos";
 import { getState, syncNow } from "@/db/sync";
 import {
   ALWAYS_ENCRYPTED_TABLES,
@@ -254,8 +255,56 @@ export interface RestorePlan {
   skippedDeviceSettings: number;
 }
 
+const BUILTIN_PRAYER_CATS = new Set<string>(BUILTIN_PRAYER_CATEGORIES);
+
+function sanitiseRow(t: SyncedTable, row: Row): Row | null {
+  if (t === "settings" && row.key === "prayers.customCategories") {
+    if (!Array.isArray(row.value)) return null;
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const item of row.value) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (BUILTIN_PRAYER_CATS.has(lower) || seen.has(lower)) continue;
+      seen.add(lower);
+      cleaned.push(trimmed);
+    }
+    if (row.value.length > 0 && cleaned.length === 0) return null;
+    return { ...row, value: cleaned };
+  }
+  return row;
+}
+
+/**
+ * Filter device-local and malformed rows, and deduplicate duplicate primary keys within
+ * the same backup file (LWW by `rowStamp`, or per-day merge for `plans`) before comparing
+ * against Dexie so an older duplicate appearing later in the array cannot beat a newer one.
+ */
 function importable(t: SyncedTable, rows: Row[] | undefined): Row[] {
-  return (rows ?? []).filter((r) => !isDeviceLocal(t, r));
+  const keyPath = SYNCED_KEY_PATH[t];
+  const byId = new Map<string, Row>();
+  for (const raw of rows ?? []) {
+    if (isDeviceLocal(t, raw)) continue;
+    const row = sanitiseRow(t, raw);
+    if (!row) continue;
+    const id = String(row[keyPath]);
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, row);
+      continue;
+    }
+    if (t === "plans") {
+      const merged = mergePlans(prev as unknown as PlanProgress, row as unknown as PlanProgress) as unknown as Row;
+      const maxU = Math.max(num(prev.updatedAt) ?? -1, num(row.updatedAt) ?? -1);
+      if (maxU >= 0) merged.updatedAt = maxU;
+      byId.set(id, merged);
+    } else if (rowStamp(t, row) > rowStamp(t, prev)) {
+      byId.set(id, row);
+    }
+  }
+  return [...byId.values()];
 }
 
 /** Work out what a restore would do, without writing anything. */
@@ -266,8 +315,8 @@ export async function previewRestore(parsed: ParsedBackup): Promise<RestorePlan>
   for (const t of SYNCED_TABLES) {
     const all = parsed.backup.tables[t];
     if (!all) continue;
+    skippedDeviceSettings += all.filter((r) => isDeviceLocal(t, r)).length;
     const rows = importable(t, all);
-    skippedDeviceSettings += all.length - rows.length;
     const keyPath = SYNCED_KEY_PATH[t];
     const locals = (await db.table(t).bulkGet(rows.map((r) => r[keyPath] as string))) as (Row | undefined)[];
     const tally: TableTally = { inFile: rows.length, add: 0, update: 0, keep: 0, same: 0 };

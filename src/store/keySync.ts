@@ -221,7 +221,27 @@ export function startKeySync(): void {
     onAccountChange(() => {
       caughtUp = false;
       pendingLocal.clear();
-      useUI.setState({ keySync: false, keySyncAgreed: {} });
+      const { bibleKeys, keySyncAgreed } = useUI.getState();
+      const cleared: KeyId[] = [];
+      const nextKeys = { ...bibleKeys };
+      for (const id of KEY_IDS) {
+        const agreed = keySyncAgreed[id];
+        if (agreed?.from === "other" && nextKeys[id] === agreed.value) {
+          nextKeys[id] = "";
+          cleared.push(id);
+        }
+      }
+      applying = true;
+      try {
+        useUI.setState({
+          ...(cleared.length ? { bibleKeys: nextKeys } : {}),
+          keySync: false,
+          keySyncAgreed: {},
+        });
+      } finally {
+        applying = false;
+      }
+      for (const id of cleared) forgetCache(id);
     }),
   );
   stops.push(
